@@ -87,6 +87,8 @@ def propose_patches(finding: dict, source_root: str):
         return hoist_regex_patches(finding, source_root)
     if code == "P103":
         return append_loop_patches(finding, source_root)
+    if code == "P104":
+        return sleep_in_loop_patches(finding, source_root)
     if code == "F841":
         return unused_local_patches(finding, source_root)
 
@@ -802,6 +804,28 @@ def unused_local_patches(finding: dict, source_root: str):
         file, text, idx,
         f"'{name}' is assigned but never used — removing the dead assignment.",
     )
+
+
+# -------------------------------------------------------------- perf (P104)
+
+def sleep_in_loop_patches(finding: dict, source_root: str):
+    """`time.sleep` inside a loop — py:perf P104. Deliberately no patch,
+    and the reason is in the finding itself: a blocking sleep's duration
+    *is* its behavior, so any mechanical rewrite — removing it, changing
+    its value, making it async — changes timing semantics, and the verify
+    gate re-runs checks that cannot observe timing, so a "safe-looking"
+    edit would sail through unverified. That is the one rule class where
+    the gate's backstop cannot do its job, so P104 stays quarantined by
+    design.
+
+    The scanner classifies each P104 finding instead (async context,
+    sleep(0) yield, constant pacing, computed backoff), so the quarantined
+    finding carries its own decision. The single real replacement — inside
+    an async function, `await asyncio.sleep(...)` — is documented on the
+    async-class finding for the model seam or a human to apply and let the
+    gate verify.
+    """
+    return []
 
 
 # -------------------------------------------------------------- test generation (T001)

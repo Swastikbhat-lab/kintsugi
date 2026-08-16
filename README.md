@@ -255,7 +255,9 @@ observability exports, detailed in [Observability](#observability).
 | `re.compile()` with a constant pattern inside a loop (Python `P101`) | hoist it above the loop | rule |
 | Pure `result.append()` loop (Python `P103`) | rewrite as a list comprehension | rule |
 | Unused local variable, literal RHS (Python `F841`) | remove the dead assignment | rule |
-| Hardcoded secrets, shell usage (bandit), C+ complexity (radon), blocking `time.sleep` in a loop (Python `P104`), TODOs/prints | — | scored, ranked, surfaced (quarantined with evidence) |
+| Hardcoded secrets, shell usage (bandit), C+ complexity (radon), blocking `time.sleep` in a loop (Python `P104`), TODOs/prints | — | scored, ranked, surfaced (quarantined with decisioned evidence) |
+
+`P104` is never auto-repaired on purpose: the sleep's duration *is* the behavior, and the verify gate cannot observe timing — so a "safe-looking" rewrite would sail through unverified. Each `P104` finding is classified at scan time instead: **async context** (the one real replacement, `await asyncio.sleep(...)`, is documented on the finding for the model seam or a human), **`sleep(0)`** (a scheduler yield, intentional), **constant** (pacing/polling — the delay is the behavior), **computed** (backoff — a deliberate dynamic delay).
 | Wrong behaviour behind a failing test | rewrite the code | model, then **verified** |
 | Missing functions, missing features | — | quarantined with evidence |
 

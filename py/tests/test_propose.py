@@ -597,3 +597,21 @@ def test_f841_removes_a_dead_literal_assignment(tmp_path):
 
 def test_f841_refuses_a_call_rhs(tmp_path):
     assert f841_finding(tmp_path, "def run():\n    x = fetch()\n    return 0\n", 2) == []
+
+
+# ------------------------------------------------------------- P104 (blocking sleep in a loop)
+
+def test_p104_is_deliberately_never_auto_repaired(tmp_path):
+    # A sleep's duration IS the behavior, and the verify gate cannot check
+    # timing — so the P104 arm exists to record the decision, not to patch.
+    # The scanner classifies the finding instead (async / sleep(0) /
+    # constant / computed), and the async class documents the one real
+    # replacement ('await asyncio.sleep(...)') for the model seam or a human.
+    make_repo(tmp_path, {"app.py": "import time\n\ndef pace():\n    for _ in range(10):\n        time.sleep(1)\n"})
+    patches = propose_patches(finding(
+        file=str(tmp_path / "app.py"), line=4, code="P104", check="py:perf",
+        summary="P104 constant-duration time.sleep inside a loop — the delay is the behavior (pacing, polling, rate limiting); no mechanical rewrite preserves it",
+        evidence={"message": "P104 constant-duration time.sleep inside a loop — the delay is the behavior (pacing, polling, rate limiting); no mechanical rewrite preserves it",
+                  "code": "P104"},
+    ), str(tmp_path))
+    assert patches == []

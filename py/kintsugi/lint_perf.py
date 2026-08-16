@@ -7,8 +7,13 @@ Detection is AST-based (not line regex), so a call only counts when it
 genuinely sits inside a loop body — the iterable of a `for` is executed
 once and never flagged. P101 (hoist a constant re.compile above the loop)
 and P103 (rewrite a pure append-loop as a comprehension) have exact repair
-rules in the engine proposer; P104 (a blocking sleep) is a decision, not a
-mechanical edit, so it surfaces for a human or the model proposer.
+rules in the engine proposer. P104 (a blocking sleep) has no mechanical
+edit — the delay *is* the behavior, and the verify gate re-runs checks
+that cannot observe timing, so a "safe-looking" rewrite would sail
+through unverified — therefore each P104 finding is classified at scan
+time (async context, sleep(0) yield, constant pacing, computed backoff)
+and surfaces quarantined with its decision, for a human or the model
+proposer.
 
     python lint_perf.py <source-root>
 
@@ -48,6 +53,42 @@ def _call_name(node):
     return None
 
 
+# P104 is deliberately never auto-repaired (the delay is the behavior;
+# the gate cannot check timing), so the finding itself carries the
+# decision. The four classes a blocking sleep can belong to:
+def _sleep_class(call, parent):
+    # The nearest enclosing function decides the async class — even a
+    # sleep(0) blocks the event loop, so async wins over argument shape.
+    # A sync function (or module level) falls through to the argument.
+    cur = parent.get(call)
+    while cur is not None:
+        if isinstance(cur, ast.AsyncFunctionDef):
+            return "async"
+        if isinstance(cur, ast.FunctionDef):
+            break
+        cur = parent.get(cur)
+    arg = call.args[0] if call.args else None
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, (int, float)):
+        if arg.value == 0:
+            return "zero"  # a scheduler yield, not a delay
+        return "constant"  # pacing / polling / rate limiting
+    return "computed"  # backoff or another deliberate dynamic delay
+
+
+_SLEEP_MESSAGE = {
+    "async": "blocking time.sleep inside a loop in an async function — the event "
+             "loop freezes for the whole delay; the fix is 'await asyncio.sleep(...)' "
+             "(needs intent — the verify gate cannot check timing)",
+    "zero": "time.sleep(0) inside a loop is a scheduler yield (busy-wait), not a "
+            "delay — intentional, keep",
+    "constant": "constant-duration time.sleep inside a loop — the delay is the "
+                "behavior (pacing, polling, rate limiting); no mechanical rewrite "
+                "preserves it",
+    "computed": "computed-duration time.sleep inside a loop (backoff?) — a "
+                 "deliberate dynamic delay; review intent",
+}
+
+
 def scan_file(path: str, rel: str):
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -55,6 +96,10 @@ def scan_file(path: str, rel: str):
         tree = ast.parse(source)
     except (OSError, SyntaxError):
         return []
+
+    # A parent map so a sleep call can find its enclosing function and
+    # classify itself (async context, sleep(0), constant, computed).
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
 
     out = []
     seen = set()
@@ -70,12 +115,16 @@ def scan_file(path: str, rel: str):
             if (child.lineno, name) in seen:
                 continue
             seen.add((child.lineno, name))
-            message = {
-                "re.compile": "regex compiled inside a loop — hoist it above the loop",
-                "list.append": "list built with .append() inside a loop — a comprehension is faster",
-                "time.sleep": "blocking sleep inside a loop",
-            }[name]
-            out.append(f"{rel}:{child.lineno}: P{101 if name == 're.compile' else 103 if name == 'list.append' else 104} {message}")
+            if name == "time.sleep":
+                code = 104
+                message = _SLEEP_MESSAGE[_sleep_class(child, parent)]
+            else:
+                code = 101 if name == "re.compile" else 103
+                message = {
+                    "re.compile": "regex compiled inside a loop — hoist it above the loop",
+                    "list.append": "list built with .append() inside a loop — a comprehension is faster",
+                }[name]
+            out.append(f"{rel}:{child.lineno}: P{code} {message}")
     return out
 
 
