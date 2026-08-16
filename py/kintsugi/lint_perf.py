@@ -5,8 +5,10 @@ contract (one `path:line: CODE message` per finding, exit 1 when any exist).
 
 Detection is AST-based (not line regex), so a call only counts when it
 genuinely sits inside a loop body — the iterable of a `for` is executed
-once and never flagged. None of these have a safe mechanical edit (the fix
-is restructuring), so they surface for a human or the model proposer.
+once and never flagged. P101 (hoist a constant re.compile above the loop)
+and P103 (rewrite a pure append-loop as a comprehension) have exact repair
+rules in the engine proposer; P104 (a blocking sleep) is a decision, not a
+mechanical edit, so it surfaces for a human or the model proposer.
 
     python lint_perf.py <source-root>
 

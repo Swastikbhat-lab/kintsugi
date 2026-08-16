@@ -83,6 +83,12 @@ def propose_patches(finding: dict, source_root: str):
         return hardcoded_secret_patches(finding, source_root)
     if code in ("B105", "B324"):
         return bandit_patches(finding, source_root, code)
+    if code == "P101":
+        return hoist_regex_patches(finding, source_root)
+    if code == "P103":
+        return append_loop_patches(finding, source_root)
+    if code == "F841":
+        return unused_local_patches(finding, source_root)
 
     check = finding["check"]
     message = f"{finding['summary']} {finding.get('evidence', {}).get('message', '')}"
@@ -592,6 +598,210 @@ def type_comparison_patches(finding: dict, source_root: str):
     if out == line_text:
         return []
     return unique_or_empty(file, text, line_text, out, _E721_RATIONALE)
+
+
+# ------------------------------------------- perf (P101/P103) + dead code (F841)
+
+
+def hoist_regex_patches(finding: dict, source_root: str):
+    """`NAME = re.compile("...")` inside a loop — py:perf P101. The
+    scanner's own prescription is "hoist it above the loop", and that is
+    exactly behavior-preserving *only* when the pattern and flags are
+    constants: a literal compile yields the same object every iteration, so
+    compiling it once above the loop changes nothing. A variable pattern is
+    compiled per-iteration on purpose, and an f-string can embed loop state
+    — both are refused. The compile must be the first statement of the body
+    (so nothing in the loop read the name before it was defined), the name
+    must not be referenced anywhere before the loop in the file (hoisting
+    would clobber that earlier meaning), and the body must have a statement
+    after the compile (or removing it would leave a syntactically empty
+    loop)."""
+    file = finding.get("file")
+    line = finding.get("line")
+    if not file or not line:
+        return []
+    text = _read(file)
+    lines = text.split("\n")
+    idx = line - 1
+    if idx < 0 or idx >= len(lines):
+        return []
+    m = re.match(
+        r"^([ \t]*)([A-Za-z_]\w*)\s*=\s*(re\.compile\(\s*r?['\"][^'\"]*['\"]\s*(?:,\s*[A-Za-z_.]+\s*)?\))\s*$",
+        lines[idx],
+    )
+    if not m:
+        return []
+    compile_indent = m.group(1)
+    name = m.group(2)
+    call = m.group(3)
+
+    # The enclosing loop: the previous non-blank line must be a for/while
+    # header at a shallower indent, with only blank lines in between — i.e.
+    # the compile is the first statement of the body.
+    hi = idx - 1
+    while hi >= 0 and lines[hi].strip() == "":
+        hi -= 1
+    if hi < 0:
+        return []
+    header = re.match(r"^([ \t]*)(?:for|while)\s+.+:\s*$", lines[hi])
+    if not header or len(header.group(1)) >= len(compile_indent):
+        return []
+    header_indent = header.group(1)
+
+    # The name must not exist before the loop — hoisting would redefine it
+    # earlier than the original code did.
+    header_start = sum(len(l) + 1 for l in lines[:hi])
+    if re.search(rf"\b{_esc(name)}\b", text[:header_start]):
+        return []
+
+    # The body must keep a statement after the compile, or the loop would
+    # become syntactically empty.
+    n = idx + 1
+    while n < len(lines) and lines[n].strip() == "":
+        n += 1
+    if n >= len(lines):
+        return []
+    next_indent = len(re.match(r"^[ \t]*", lines[n]).group(0))
+    if next_indent <= len(header_indent):
+        return []
+
+    find = "\n".join(lines[hi:idx + 1])
+    replace = f"{header_indent}{name} = {call}\n" + "\n".join(lines[hi:idx])
+    return unique_or_empty(
+        file, text, find, replace,
+        "regex compiled inside a loop with a constant pattern — hoisting it above the loop.",
+    )
+
+
+def append_loop_patches(finding: dict, source_root: str):
+    """`result.append(x)` inside a loop — py:perf P103. The scanner's own
+    prescription is "a comprehension is faster", and the rewrite is exactly
+    equivalent *only* when the loop does nothing else: the body is the single
+    append, there is no for-else, no break/continue, and the list was
+    initialized as `[]` immediately above the loop. Refused: a body with any
+    other statement (the comprehension would skip its side effects), an
+    iterable expression containing a comma (`for x in a, b` is tuple
+    unpacking — not a comprehension iterable), and a loop variable used after
+    the loop (a comprehension does not leak it)."""
+    file = finding.get("file")
+    line = finding.get("line")
+    if not file or not line:
+        return []
+    text = _read(file)
+    lines = text.split("\n")
+    idx = line - 1
+    if idx < 0 or idx >= len(lines):
+        return []
+    append = re.match(r"^([ \t]*)([A-Za-z_]\w*)\.append\(([^()\n]*)\)\s*$", lines[idx])
+    if not append:
+        return []
+    append_indent = append.group(1)
+    list_name = append.group(2)
+    expr = append.group(3).strip()
+    if not expr:
+        return []
+    # `result.append(len(result))` — the expression reads the list being
+    # built. In the loop it sees the partial list; in a comprehension the
+    # name is not yet bound. Refuse rather than change what the code reads.
+    if re.search(rf"\b{_esc(list_name)}\b", expr):
+        return []
+
+    # The enclosing loop: the previous non-blank line must be a for header at
+    # a shallower indent, and the append the first non-blank line of its body.
+    fi = idx - 1
+    while fi >= 0 and lines[fi].strip() == "":
+        fi -= 1
+    if fi < 0:
+        return []
+    for_line = re.match(r"^([ \t]*)for\s+([A-Za-z_]\w*)\s+in\s+([^:#]+):\s*$", lines[fi])
+    if not for_line or len(for_line.group(1)) >= len(append_indent):
+        return []
+    for_indent = for_line.group(1)
+    var_name = for_line.group(2)
+    iterable = for_line.group(3).strip()
+    if not iterable or "#" in iterable:
+        return []
+    # `for x in a, b` is tuple unpacking of the iterable — not a single
+    # comprehension iterable expression.
+    if "," in iterable:
+        return []
+
+    # The body must be exactly the append: nothing between header and append,
+    # and the next non-blank line after the append ends the loop (no else).
+    b = fi + 1
+    while b < idx and lines[b].strip() == "":
+        b += 1
+    if b != idx:
+        return []
+    a = idx + 1
+    while a < len(lines) and lines[a].strip() == "":
+        a += 1
+    if a < len(lines):
+        next_indent = len(re.match(r"^[ \t]*", lines[a]).group(0))
+        if next_indent > len(for_indent):
+            return []
+        if re.match(r"^\s*else\s*:", lines[a]):
+            return []
+
+    # The list init: `result = []` immediately above the loop, same indent.
+    ii = fi - 1
+    while ii >= 0 and lines[ii].strip() == "":
+        ii -= 1
+    if ii < 0:
+        return []
+    init = re.match(r"^([ \t]*)([A-Za-z_]\w*)\s*=\s*\[\]\s*$", lines[ii])
+    if not init or init.group(1) != for_indent or init.group(2) != list_name:
+        return []
+    # Between the init and the append, only the for header may be non-blank.
+    for k in range(ii + 1, idx):
+        if k != fi and lines[k].strip() != "":
+            return []
+
+    # A comprehension does not leak its loop variable; a for loop does. If the
+    # variable is read after the loop, the rewrite would change that read.
+    if a < len(lines) and re.search(rf"\b{_esc(var_name)}\b", "\n".join(lines[a:])):
+        return []
+
+    find = "\n".join(lines[ii:idx + 1])
+    replace = f"{for_indent}{list_name} = [{expr} for {var_name} in {iterable}]"
+    return unique_or_empty(
+        file, text, find, replace,
+        "list built with .append() inside a loop — rewriting as a comprehension.",
+    )
+
+
+def unused_local_patches(finding: dict, source_root: str):
+    """`x = <literal>` where ruff says x is never used — F841. The
+    mechanical fix is to remove the dead assignment, but only when the RHS
+    is provably side-effect-free: a literal, or a bare name (a dotted name
+    could be a property). A call or attribute read can have side effects, so
+    those lines are left alone — exactly the shape ruff's own fixer treats
+    as safe."""
+    file = finding.get("file")
+    line = finding.get("line")
+    if not file or not line:
+        return []
+    # ruff 0.16+ quotes the name with backticks, older versions with quotes.
+    m = re.search(r"[`'\"]([^`'\"]+)[`'\"]",
+                  f"{finding['summary']} {finding.get('evidence', {}).get('message', '')}")
+    if not m:
+        return []
+    name = m.group(1)
+    text = _read(file)
+    lines = text.split("\n")
+    idx = line - 1
+    if idx < 0 or idx >= len(lines):
+        return []
+    re_ = re.compile(
+        rf"^[ \t]*{_esc(name)}(?:\s*:\s*[A-Za-z_][\w.\[\]]*)?\s*=\s*"
+        rf"(?:-?\d+(?:\.\d+)?|'[^']*'|\"[^\"]*\"|True|False|None|[A-Za-z_]\w*)\s*(?:#.*)?$"
+    )
+    if not re_.match(lines[idx]):
+        return []
+    return remove_line_patch(
+        file, text, idx,
+        f"'{name}' is assigned but never used — removing the dead assignment.",
+    )
 
 
 # -------------------------------------------------------------- test generation (T001)

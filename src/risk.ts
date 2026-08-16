@@ -31,7 +31,7 @@ export interface RiskScore {
 const SECURITY = /^B\d{3}$/;
 const COMPLEXITY = /^CC_[CDEF]$/;
 const PERF = /^P\d{3}$/;
-const FIXABLE = /^(T201|T202|T203|T001|T105|B105|B324)$/;
+const FIXABLE = /^(T201|T202|T203|T001|T105|B105|B324|P101|P103|F841)$/;
 const IMPORT = /^(F401|I001|unused_imports)$/;
 const HARDCODED = /hardcoded (password|secret|key|token)|api[_-]?key|aws[_-]?secret/;
 

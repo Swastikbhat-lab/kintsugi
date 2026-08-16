@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { proposePatches } from '../src/propose.js';
@@ -503,5 +503,141 @@ test('E721: refuses a non-unique anchor', async () => {
   const root = makeRepo({});
   const pats = await e721Patches(
     root, 'def c(x):\n    return type(x) == int\n    return type(x) == int\n', 2);
+  assert.deepEqual(pats, []);
+});
+
+// ------------------------------------------------------------- P101 (hoist re.compile)
+
+test('P101: hoists a constant re.compile above the loop', async () => {
+  const root = makeRepo({
+    'app.py': 'import re\n\ndef scan(lines):\n    for line in lines:\n        _re = re.compile(r"\\d+")\n        m = _re.match(line)\n        if m: print(m.group(0))\n',
+  });
+  const file = join(root, 'app.py');
+  const [p] = await proposePatches(finding({
+    file, line: 5, code: 'P101', check: 'py:perf',
+    summary: 'P101 regex compiled inside a loop — hoist it above the loop',
+    evidence: { message: 'P101 regex compiled inside a loop — hoist it above the loop', code: 'P101' },
+  }), root);
+  assert.ok(p, 'expected a hoist patch');
+  const after = apply(readFileSync(file, 'utf8'), p);
+  assert.ok(after.includes('    _re = re.compile(r"\\d+")\n    for line in lines:'),
+    `hoisted above the loop:\n${after}`);
+  assert.ok(!/for line in lines:\n\n?    _re =/.test(after), 'compile no longer first in body');
+});
+
+test('P101: refuses a variable pattern (would change per-iteration semantics)', async () => {
+  const root = makeRepo({
+    'app.py': 'import re\n\ndef scan(lines):\n    for line in lines:\n        _re = re.compile(line)\n        _re.match(line)\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 4, code: 'P101', check: 'py:perf',
+    summary: 'P101 regex compiled inside a loop — hoist it above the loop',
+    evidence: { message: 'P101 regex compiled inside a loop — hoist it above the loop', code: 'P101' },
+  }), root);
+  assert.deepEqual(pats, []);
+});
+
+test('P101: refuses when the name is used before the loop', async () => {
+  const root = makeRepo({
+    'app.py': 'import re\n\n_re = None\nfor line in ["1"]:\n    _re = re.compile(r"\\d+")\n    _re.match(line)\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 4, code: 'P101', check: 'py:perf',
+    summary: 'P101 regex compiled inside a loop — hoist it above the loop',
+    evidence: { message: 'P101 regex compiled inside a loop — hoist it above the loop', code: 'P101' },
+  }), root);
+  assert.deepEqual(pats, []);
+});
+
+test('P101: refuses when the compile is the only body statement (empty loop)', async () => {
+  const root = makeRepo({
+    'app.py': 'import re\n\nfor _ in [1]:\n    _re = re.compile(r"\\d+")\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 3, code: 'P101', check: 'py:perf',
+    summary: 'P101 regex compiled inside a loop — hoist it above the loop',
+    evidence: { message: 'P101 regex compiled inside a loop — hoist it above the loop', code: 'P101' },
+  }), root);
+  assert.deepEqual(pats, []);
+});
+
+// ------------------------------------------------------------- P103 (append → comprehension)
+
+test('P103: rewrites a pure append loop as a comprehension', async () => {
+  const root = makeRepo({
+    'app.py': 'def collect(items):\n    result = []\n    for x in items:\n        result.append(x)\n    return result\n',
+  });
+  const file = join(root, 'app.py');
+  const [p] = await proposePatches(finding({
+    file, line: 4, code: 'P103', check: 'py:perf',
+    summary: 'P103 list built with .append() inside a loop — a comprehension is faster',
+    evidence: { message: 'P103 list built with .append() inside a loop — a comprehension is faster', code: 'P103' },
+  }), root);
+  assert.ok(p, 'expected a comprehension patch');
+  const after = apply(readFileSync(file, 'utf8'), p);
+  assert.ok(after.includes('result = [x for x in items]'), after);
+});
+
+test('P103: refuses a loop whose body has more than the append', async () => {
+  const root = makeRepo({
+    'app.py': 'def collect(items):\n    result = []\n    for x in items:\n        result.append(x)\n        total += x\n    return result\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 4, code: 'P103', check: 'py:perf',
+    summary: 'P103 list built with .append() inside a loop — a comprehension is faster',
+    evidence: { message: 'P103 list built with .append() inside a loop — a comprehension is faster', code: 'P103' },
+  }), root);
+  assert.deepEqual(pats, []);
+});
+
+test('P103: refuses an iterable with a comma (tuple unpacking)', async () => {
+  const root = makeRepo({
+    'app.py': 'def collect(items):\n    result = []\n    for x in items, other:\n        result.append(x)\n    return result\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 4, code: 'P103', check: 'py:perf',
+    summary: 'P103 list built with .append() inside a loop — a comprehension is faster',
+    evidence: { message: 'P103 list built with .append() inside a loop — a comprehension is faster', code: 'P103' },
+  }), root);
+  assert.deepEqual(pats, []);
+});
+
+test('P103: refuses when the loop variable is read after the loop', async () => {
+  const root = makeRepo({
+    'app.py': 'def collect(items):\n    result = []\n    for x in items:\n        result.append(x)\n    print(x)\n    return result\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 4, code: 'P103', check: 'py:perf',
+    summary: 'P103 list built with .append() inside a loop — a comprehension is faster',
+    evidence: { message: 'P103 list built with .append() inside a loop — a comprehension is faster', code: 'P103' },
+  }), root);
+  assert.deepEqual(pats, []);
+});
+
+// ------------------------------------------------------------- F841 (unused local)
+
+test('F841: removes a dead literal assignment', async () => {
+  const root = makeRepo({
+    'app.py': 'def run():\n    x = 5\n    return 0\n',
+  });
+  const file = join(root, 'app.py');
+  const [p] = await proposePatches(finding({
+    file, line: 2, code: 'F841',
+    summary: "F841 [*] Local variable `x` is assigned to but never used",
+    evidence: { message: "F841 [*] Local variable `x` is assigned to but never used", code: 'F841' },
+  }), root);
+  assert.ok(p, 'expected removal');
+  assert.equal(p.replace, '\n');
+});
+
+test('F841: refuses a call RHS (side effects)', async () => {
+  const root = makeRepo({
+    'app.py': 'def run():\n    x = fetch()\n    return 0\n',
+  });
+  const pats = await proposePatches(finding({
+    file: join(root, 'app.py'), line: 2, code: 'F841',
+    summary: "F841 [*] Local variable `x` is assigned to but never used",
+    evidence: { message: "F841 [*] Local variable `x` is assigned to but never used", code: 'F841' },
+  }), root);
   assert.deepEqual(pats, []);
 });

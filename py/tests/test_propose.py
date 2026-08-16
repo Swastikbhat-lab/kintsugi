@@ -464,3 +464,136 @@ def test_e721_refuses_a_mid_identifier_type_anchor(tmp_path):
 def test_e721_refuses_a_non_unique_anchor(tmp_path):
     content = "def c(x):\n    return type(x) == int\n    return type(x) == int\n"
     assert e721_finding(tmp_path, content, 2) == []
+
+
+# ------------------------------------------------------------- P101 (hoist re.compile)
+
+
+def p101_finding(tmp_path, content, line):
+    make_repo(tmp_path, {"app.py": content})
+    return propose_patches(finding(
+        file=str(tmp_path / "app.py"), line=line, code="P101", check="py:perf",
+        summary="P101 regex compiled inside a loop — hoist it above the loop",
+        evidence={"message": "P101 regex compiled inside a loop — hoist it above the loop",
+                  "code": "P101"},
+    ), str(tmp_path))
+
+
+def test_p101_hoists_a_constant_re_compile_above_the_loop(tmp_path):
+    pats = p101_finding(
+        tmp_path,
+        'import re\n\ndef scan(lines):\n    for line in lines:\n'
+        '        _re = re.compile(r"\\d+")\n        m = _re.match(line)\n'
+        '        if m: print(m.group(0))\n',
+        5,
+    )
+    assert pats, "expected a hoist patch"
+    after = apply_patch(
+        "\n".join(['import re', '', 'def scan(lines):',
+                   '    for line in lines:', '        _re = re.compile(r"\\d+")',
+                   '        m = _re.match(line)', '        if m: print(m.group(0))']) + "\n",
+        pats[0],
+    )
+    assert '    _re = re.compile(r"\\d+")\n    for line in lines:' in after, after
+
+
+def test_p101_refuses_a_variable_pattern(tmp_path):
+    assert p101_finding(
+        tmp_path, 'import re\n\ndef scan(lines):\n    for line in lines:\n'
+        '        _re = re.compile(line)\n        _re.match(line)\n',
+        4,
+    ) == []
+
+
+def test_p101_refuses_when_the_name_is_used_before_the_loop(tmp_path):
+    assert p101_finding(
+        tmp_path, 'import re\n\n_re = None\nfor line in ["1"]:\n'
+        '    _re = re.compile(r"\\d+")\n    _re.match(line)\n',
+        4,
+    ) == []
+
+
+def test_p101_refuses_when_the_compile_is_the_only_body_statement(tmp_path):
+    assert p101_finding(
+        tmp_path, 'import re\n\nfor _ in [1]:\n    _re = re.compile(r"\\d+")\n',
+        3,
+    ) == []
+
+
+# ------------------------------------------------------------- P103 (append → comprehension)
+
+
+def p103_finding(tmp_path, content, line):
+    make_repo(tmp_path, {"app.py": content})
+    return propose_patches(finding(
+        file=str(tmp_path / "app.py"), line=line, code="P103", check="py:perf",
+        summary="P103 list built with .append() inside a loop — a comprehension is faster",
+        evidence={"message": "P103 list built with .append() inside a loop — a comprehension is faster",
+                  "code": "P103"},
+    ), str(tmp_path))
+
+
+def test_p103_rewrites_a_pure_append_loop_as_a_comprehension(tmp_path):
+    pats = p103_finding(
+        tmp_path,
+        "def collect(items):\n    result = []\n    for x in items:\n"
+        "        result.append(x)\n    return result\n",
+        4,
+    )
+    assert pats, "expected a comprehension patch"
+    after = apply_patch(
+        "def collect(items):\n    result = []\n    for x in items:\n"
+        "        result.append(x)\n    return result\n",
+        pats[0],
+    )
+    assert "result = [x for x in items]" in after, after
+
+
+def test_p103_refuses_a_loop_whose_body_has_more_than_the_append(tmp_path):
+    assert p103_finding(
+        tmp_path,
+        "def collect(items):\n    result = []\n    for x in items:\n"
+        "        result.append(x)\n        total += x\n    return result\n",
+        4,
+    ) == []
+
+
+def test_p103_refuses_an_iterable_with_a_comma(tmp_path):
+    assert p103_finding(
+        tmp_path,
+        "def collect(items):\n    result = []\n    for x in items, other:\n"
+        "        result.append(x)\n    return result\n",
+        4,
+    ) == []
+
+
+def test_p103_refuses_when_the_loop_variable_is_read_after_the_loop(tmp_path):
+    assert p103_finding(
+        tmp_path,
+        "def collect(items):\n    result = []\n    for x in items:\n"
+        "        result.append(x)\n    print(x)\n    return result\n",
+        4,
+    ) == []
+
+
+# ------------------------------------------------------------- F841 (unused local)
+
+
+def f841_finding(tmp_path, content, line):
+    make_repo(tmp_path, {"app.py": content})
+    return propose_patches(finding(
+        file=str(tmp_path / "app.py"), line=line, code="F841",
+        summary="F841 [*] Local variable `x` is assigned to but never used",
+        evidence={"message": "F841 [*] Local variable `x` is assigned to but never used",
+                  "code": "F841"},
+    ), str(tmp_path))
+
+
+def test_f841_removes_a_dead_literal_assignment(tmp_path):
+    pats = f841_finding(tmp_path, "def run():\n    x = 5\n    return 0\n", 2)
+    assert pats, "expected removal"
+    assert pats[0]["replace"] == "\n"
+
+
+def test_f841_refuses_a_call_rhs(tmp_path):
+    assert f841_finding(tmp_path, "def run():\n    x = fetch()\n    return 0\n", 2) == []

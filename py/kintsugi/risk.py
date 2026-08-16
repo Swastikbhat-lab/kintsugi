@@ -19,7 +19,7 @@ import re
 _SECURITY = re.compile(r"^B\d{3}$")
 _COMPLEXITY = re.compile(r"^CC_[CDEF]$")
 _PERF = re.compile(r"^P\d{3}$")
-_FIXABLE = re.compile(r"^(T201|T202|T203|T001|T105|B105|B324)$")
+_FIXABLE = re.compile(r"^(T201|T202|T203|T001|T105|B105|B324|P101|P103|F841)$")
 _IMPORT = re.compile(r"^(F401|I001|unused_imports)$")
 _HARDCODED = re.compile(r"hardcoded (password|secret|key|token)|api[_-]?key|aws[_-]?secret")
 

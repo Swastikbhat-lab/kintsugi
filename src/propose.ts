@@ -37,6 +37,9 @@ export async function proposePatches(finding: Finding, sourceRoot: string): Prom
     case 'T105': return hardcodedSecretPatches(finding, sourceRoot);
     case 'B105': return hardcodedSecretPatches(finding, sourceRoot);
     case 'B324': return banditPatches(finding, sourceRoot, 'B324');
+    case 'P101': return hoistRegexPatches(finding, sourceRoot);
+    case 'P103': return appendLoopPatches(finding, sourceRoot);
+    case 'F841': return unusedLocalPatches(finding, sourceRoot);
   }
   if (finding.check === 'version') return versionDriftPatches(finding, sourceRoot);
   const message = `${finding.summary} ${finding.evidence.message ?? ''}`;
@@ -679,6 +682,174 @@ function typeComparisonPatches(finding: Finding, sourceRoot: string): Patch[] {
   }
   if (out === line) return [];
   return uniqueOrEmpty(finding.file, text, line, out, E721_RATIONALE);
+}
+
+// ---------------------------------------------------- perf (P101/P103) + dead code (F841)
+
+/**
+ * `NAME = re.compile("...")` inside a loop — py:perf P101. The scanner's
+ * own prescription is "hoist it above the loop", and that is exactly
+ * behavior-preserving *only* when the pattern and flags are constants: a
+ * literal compile yields the same object every iteration, so compiling it
+ * once above the loop changes nothing. A variable pattern is compiled
+ * per-iteration on purpose, and an f-string can embed loop state — both are
+ * refused. The compile must be the first statement of the body (so nothing
+ * in the loop read the name before it was defined), the name must not be
+ * referenced anywhere before the loop in the file (hoisting would clobber
+ * that earlier meaning), and the body must have a statement after the
+ * compile (or removing it would leave a syntactically empty loop).
+ */
+function hoistRegexPatches(finding: Finding, sourceRoot: string): Patch[] {
+  if (!finding.file || !finding.line) return [];
+  const text = readFileSync(finding.file, 'utf8');
+  const lines = text.split('\n');
+  const idx = finding.line - 1;
+  if (idx < 0 || idx >= lines.length) return [];
+  const m = lines[idx].match(
+    /^([ \t]*)([A-Za-z_]\w*)\s*=\s*(re\.compile\(\s*r?['"][^'"]*['"]\s*(?:,\s*[A-Za-z_.]+\s*)?\))\s*$/,
+  );
+  if (!m) return [];
+  const compileIndent = m[1];
+  const name = m[2];
+  const call = m[3];
+
+  // The enclosing loop: the previous non-blank line must be a for/while
+  // header at a shallower indent, with only blank lines in between — i.e.
+  // the compile is the first statement of the body.
+  let hi = idx - 1;
+  while (hi >= 0 && lines[hi].trim() === '') hi--;
+  if (hi < 0) return [];
+  const header = lines[hi].match(/^([ \t]*)(?:for|while)\s+.+:\s*$/);
+  if (!header || header[1].length >= compileIndent.length) return [];
+  const headerIndent = header[1];
+
+  // The name must not exist before the loop — hoisting would redefine it
+  // earlier than the original code did.
+  const headerStart = lines.slice(0, hi).reduce((acc, l) => acc + l.length + 1, 0);
+  if (new RegExp(`\\b${escapeRegExp(name)}\\b`).test(text.slice(0, headerStart))) return [];
+
+  // The body must keep a statement after the compile, or the loop would
+  // become syntactically empty.
+  let n = idx + 1;
+  while (n < lines.length && lines[n].trim() === '') n++;
+  if (n >= lines.length) return [];
+  const nextIndent = (lines[n].match(/^[ \t]*/)?.[0] ?? '').length;
+  if (nextIndent <= headerIndent.length) return [];
+
+  const find = lines.slice(hi, idx + 1).join('\n');
+  const replace = `${headerIndent}${name} = ${call}\n` + lines.slice(hi, idx).join('\n');
+  return uniqueOrEmpty(
+    finding.file, text, find, replace,
+    `regex compiled inside a loop with a constant pattern — hoisting it above the loop.`,
+  );
+}
+
+/**
+ * `result.append(x)` inside a loop — py:perf P103. The scanner's own
+ * prescription is "a comprehension is faster", and the rewrite is exactly
+ * equivalent *only* when the loop does nothing else: the body is the single
+ * append, there is no for-else, no break/continue, and the list was
+ * initialized as `[]` immediately above the loop. Refused: a body with any
+ * other statement (the comprehension would skip its side effects), an
+ * iterable expression containing a comma (`for x in a, b` is tuple
+ * unpacking — not a comprehension iterable), and a loop variable used after
+ * the loop (a comprehension does not leak it).
+ */
+function appendLoopPatches(finding: Finding, sourceRoot: string): Patch[] {
+  if (!finding.file || !finding.line) return [];
+  const text = readFileSync(finding.file, 'utf8');
+  const lines = text.split('\n');
+  const idx = finding.line - 1;
+  if (idx < 0 || idx >= lines.length) return [];
+  const append = lines[idx].match(/^([ \t]*)([A-Za-z_]\w*)\.append\(([^()\n]*)\)\s*$/);
+  if (!append) return [];
+  const appendIndent = append[1];
+  const listName = append[2];
+  const expr = append[3].trim();
+  if (!expr) return [];
+  // `result.append(len(result))` — the expression reads the list being
+  // built. In the loop it sees the partial list; in a comprehension the
+  // name is not yet bound. Refuse rather than change what the code reads.
+  if (new RegExp(`\\b${escapeRegExp(listName)}\\b`).test(expr)) return [];
+
+  // The enclosing loop: the previous non-blank line must be a for header at
+  // a shallower indent, and the append the first non-blank line of its body.
+  let fi = idx - 1;
+  while (fi >= 0 && lines[fi].trim() === '') fi--;
+  if (fi < 0) return [];
+  const forLine = lines[fi].match(/^([ \t]*)for\s+([A-Za-z_]\w*)\s+in\s+([^:#]+):\s*$/);
+  if (!forLine || forLine[1].length >= appendIndent.length) return [];
+  const forIndent = forLine[1];
+  const varName = forLine[2];
+  const iterable = forLine[3].trim();
+  if (!iterable || iterable.includes('#')) return [];
+  // `for x in a, b` is tuple unpacking of the iterable — not a single
+  // comprehension iterable expression.
+  if (iterable.includes(',')) return [];
+
+  // The body must be exactly the append: nothing between header and append,
+  // and the next non-blank line after the append ends the loop (no else).
+  let b = fi + 1;
+  while (b < idx && lines[b].trim() === '') b++;
+  if (b !== idx) return [];
+  let a = idx + 1;
+  while (a < lines.length && lines[a].trim() === '') a++;
+  if (a < lines.length) {
+    const nextIndent = (lines[a].match(/^[ \t]*/)?.[0] ?? '').length;
+    if (nextIndent > forIndent.length) return [];
+    if (/^\s*else\s*:/.test(lines[a])) return [];
+  }
+
+  // The list init: `result = []` immediately above the loop, same indent.
+  let ii = fi - 1;
+  while (ii >= 0 && lines[ii].trim() === '') ii--;
+  if (ii < 0) return [];
+  const init = lines[ii].match(/^([ \t]*)([A-Za-z_]\w*)\s*=\s*\[\]\s*$/);
+  if (!init || init[1] !== forIndent || init[2] !== listName) return [];
+  // Between the init and the append, only the for header may be non-blank.
+  for (let k = ii + 1; k < idx; k++) {
+    if (k !== fi && lines[k].trim() !== '') return [];
+  }
+
+  // A comprehension does not leak its loop variable; a for loop does. If the
+  // variable is read after the loop, the rewrite would change that read.
+  if (a < lines.length &&
+      new RegExp(`\\b${escapeRegExp(varName)}\\b`).test(lines.slice(a).join('\n'))) return [];
+
+  const find = lines.slice(ii, idx + 1).join('\n');
+  const replace = `${forIndent}${listName} = [${expr} for ${varName} in ${iterable}]`;
+  return uniqueOrEmpty(
+    finding.file, text, find, replace,
+    `list built with .append() inside a loop — rewriting as a comprehension.`,
+  );
+}
+
+/**
+ * `x = <literal>` where ruff says x is never used — F841. The mechanical fix
+ * is to remove the dead assignment, but only when the RHS is provably
+ * side-effect-free: a literal, or a bare name (a dotted name could be a
+ * property). A call or attribute read can have side effects, so those lines
+ * are left alone — exactly the shape ruff's own fixer treats as safe.
+ */
+function unusedLocalPatches(finding: Finding, sourceRoot: string): Patch[] {
+  if (!finding.file || !finding.line) return [];
+  // ruff 0.16+ quotes the name with backticks, older versions with quotes.
+  const name = `${finding.summary} ${finding.evidence.message ?? ''}`
+    .match(/[`'"]([^`'"]+)[`'"]/)?.[1];
+  if (!name) return [];
+  const text = readFileSync(finding.file, 'utf8');
+  const lines = text.split('\n');
+  const idx = finding.line - 1;
+  if (idx < 0 || idx >= lines.length) return [];
+  const re = new RegExp(
+    `^[ \\t]*${escapeRegExp(name)}(?:\\s*:\\s*[A-Za-z_][\\w.\\[\\]]*)?\\s*=\\s*` +
+    `(?:-?\\d+(?:\\.\\d+)?|'[^']*'|"[^"]*"|True|False|None|[A-Za-z_]\\w*)\\s*(?:#.*)?$`,
+  );
+  if (!re.test(lines[idx])) return [];
+  return removeLinePatch(
+    finding.file, text, idx,
+    `'${name}' is assigned but never used — removing the dead assignment.`,
+  );
 }
 
 // -------------------------------------------------------------- test generation (T001)

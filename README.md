@@ -252,7 +252,10 @@ observability exports, detailed in [Observability](#observability).
 | `x == None`, `x == True`, `not x in y`, `not x is y` (Python `E711`–`E714`) | rewrite to `is`/`is not`, `not in`, `is not` | rule |
 | `type(x) == T` (Python `E721`) | rewrite to `isinstance(x, T)` — or the identity test when both sides are `type()` calls | rule |
 | Functions with no tests (Python `T001`) | generate a smoke test next to the module, then run it | rule |
-| Hardcoded secrets, shell usage (bandit), C+ complexity (radon), perf anti-patterns, TODOs/prints | — | scored, ranked, surfaced (quarantined with evidence) |
+| `re.compile()` with a constant pattern inside a loop (Python `P101`) | hoist it above the loop | rule |
+| Pure `result.append()` loop (Python `P103`) | rewrite as a list comprehension | rule |
+| Unused local variable, literal RHS (Python `F841`) | remove the dead assignment | rule |
+| Hardcoded secrets, shell usage (bandit), C+ complexity (radon), blocking `time.sleep` in a loop (Python `P104`), TODOs/prints | — | scored, ranked, surfaced (quarantined with evidence) |
 | Wrong behaviour behind a failing test | rewrite the code | model, then **verified** |
 | Missing functions, missing features | — | quarantined with evidence |
 
