@@ -48,6 +48,19 @@ _USAGE = (
     "                       print the per-finding cost table (needs LANGFUSE keys)\n"
     "  --audit-log <path>   append one NDJSON line per repair attempt plus a\n"
     "                       run summary (fingerprint, outcome, cost) — no service\n"
+    "  --review             run the CodeGuardian review fleet (security, bug\n"
+    "                       patterns, deps, perf, best-practices, bandit, radon,\n"
+    "                       semantic) over the source — writes nothing. Exits 1\n"
+    "                       when blocker/major findings exist, so it gates a PR\n"
+    "  --fix                with --review: repair the mechanically-fixable\n"
+    "                       findings (RV011 secrets, RV202 bare excepts, RV204\n"
+    "                       truthiness, and the loop's engine codes) — every\n"
+    "                       patch verified by re-running the fleet, attempts\n"
+    "                       recorded in the ledger; the rest quarantine\n"
+    "                       (--fix --dry surveys patchability, writes nothing)\n"
+    "  --review-html <path> with --review: also write a self-contained HTML report\n"
+    "  --review-max <n>     with --review: cap the semantic reviewer at n files\n"
+    "                       (default 20)\n"
 )
 
 _ICON = {"observe": "◎", "diagnose": "◆", "repair": "✎", "verify": "⟳", "settle": "■"}
@@ -86,6 +99,8 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = _parse_args(argv)
 
+    source_root = os.path.abspath(args.get("source", "."))
+
     # Audit mode: no loop runs, no source needed — read a finished run's
     # trace from Langfuse and print the per-finding cost table.
     if args.get("trace"):
@@ -97,7 +112,76 @@ def main(argv=None):
         print(print_audit(audit_trace(client, args["trace"]), cost_usd))
         return 0
 
-    source_root = os.path.abspath(args.get("source", "."))
+    # Review mode: no loop runs, nothing written — the CodeGuardian review
+    # fleet (security, bug patterns, deps, the engine's own scanners, and
+    # the semantic reviewer when a model is configured) reports on the
+    # code. Exits 1 when blocker/major findings exist, so it can gate a PR
+    # the way the loop gates a pipeline.
+    if "review" in args:
+        from .provider import create_provider
+
+        # exit_code_for/report_json/summarise/summary_lines are already
+        # imported at module scope — re-importing them inside this branch
+        # would make them function-locals that Python resolves only when
+        # the branch runs, breaking run_once below (NameError) whenever
+        # --review is absent.
+        from .report import review_html, review_json, review_markdown
+        from .review import repair_review, run_review
+
+        # --review --fix: the loop consumes the fleet's findings. Findings
+        # with an exact rule (RV011 secrets, RV202 bare excepts, RV204
+        # truthiness, plus the engine codes the loop already heals) are
+        # patched and verified by re-running the fleet; everything else is
+        # quarantined with evidence, like the loop does. --dry surveys
+        # patchability and writes nothing.
+        if "fix" in args:
+            state = repair_review(
+                source_root,
+                dry="dry" in args,
+                state_path=os.path.abspath(args["state"]) if args.get("state") else None,
+            )
+            summary = summarise(state, state.get("_actionable", []))
+            summary["findingsRemaining"] = len(state.get("_remaining", state["findings"]))
+            if args.get("json"):
+                print(json.dumps(report_json(summary, source_root), indent=2, ensure_ascii=False))
+            else:
+                lines = summary_lines(summary, source_root)
+                print("\n  " + "\n  ".join(lines) + "\n")
+            if args.get("review-html"):
+                path = os.path.abspath(args["review-html"])
+                try:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(review_html(run_review(source_root, None), source_root))
+                except OSError as err:
+                    sys.stderr.write(f"kintsugi: cannot write {path}: {err}\n")
+                    return 2
+            return exit_code_for(summary, "quarantined-ok" in args)
+
+        provider = None
+        try:
+            provider = create_provider({"llmMock": args.get("llm-mock")})
+        except ValueError as err:
+            sys.stderr.write(f"kintsugi: {err}\n")
+            return 2
+        report = run_review(
+            source_root, provider,
+            max_semantic_files=int(args["review-max"]) if args.get("review-max") else None,
+        )
+        if args.get("json"):
+            print(json.dumps(review_json(report, source_root), indent=2, ensure_ascii=False))
+        else:
+            print(review_markdown(report, source_root))
+        if args.get("review-html"):
+            path = os.path.abspath(args["review-html"])
+            try:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(review_html(report, source_root))
+            except OSError as err:
+                sys.stderr.write(f"kintsugi: cannot write {path}: {err}\n")
+                return 2
+        gate = [f for f in report["findings"] if f["severity"] in ("blocker", "major")]
+        return 1 if gate else 0
+
     config_path = os.path.abspath(args["config"]) if args.get("config") else None
     loaded = load_config(source_root, config_path)
 

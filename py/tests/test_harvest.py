@@ -530,7 +530,10 @@ def test_t105_moves_secret_like_values_to_os_environ_but_leaves_benign_keys(tmp_
         evidence={"message": "T105 hardcoded secret in assignment to API_KEY", "code": "T105"},
     ), root)
     assert len(patches) == 1
-    assert patches[0]["replace"].startswith("API_KEY = os.environ.get(\"API_KEY\"")
+    # The secret is the file's first line and `os` is not imported, so the
+    # import is folded into the patch itself (a companion edit would anchor
+    # on the very line the main patch consumes).
+    assert patches[0]["replace"].startswith("import os\nAPI_KEY = os.environ.get(\"API_KEY\"")
     # Short or word-like values are not secrets — no rule fires.
     for f in ("b.py", "c.py", "d.py"):
         assert propose_patches(finding(

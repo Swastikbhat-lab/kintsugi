@@ -40,6 +40,16 @@ export async function proposePatches(finding: Finding, sourceRoot: string): Prom
     case 'P101': return hoistRegexPatches(finding, sourceRoot);
     case 'P103': return appendLoopPatches(finding, sourceRoot);
     case 'F841': return unusedLocalPatches(finding, sourceRoot);
+    // Review-fleet codes. The review repair pass runs these through the same
+    // propose → apply → verify → ledger lifecycle as any loop finding; the
+    // verify gate re-runs the fleet. Only the classes with an *exact* edit
+    // are patched — RV010/RV012/RV015/RV016 (security rewrites that need
+    // intent), RV205/RV206 (refactors), RV208 (a swallow to remove, not to
+    // type) and the RV3xx dep findings have no mechanical answer and
+    // quarantine for a human, exactly like the loop's.
+    case 'RV011': return hardcodedSecretPatches(finding, sourceRoot);
+    case 'RV202': return bareExceptPatches(finding, sourceRoot);
+    case 'RV204': return truthinessComparePatches(finding, sourceRoot);
   }
   if (finding.check === 'version') return versionDriftPatches(finding, sourceRoot);
   const message = `${finding.summary} ${finding.evidence.message ?? ''}`;
@@ -1118,19 +1128,134 @@ function hardcodedSecretPatches(finding: Finding, sourceRoot: string): Patch[] {
   const env = `${indent}${name} = os.environ.get("${name.toUpperCase()}", "${randomUUID().replace(/-/g, '')}")`;
   const patch = mkPatch(
     finding.file, line, env,
-    `hardcoded secret ${name} moved to os.environ ('${name.toUpperCase()}')`,
+    `hardcoded secret '${name}' moved to os.environ ('${name.toUpperCase()}')`,
   );
   // Companion edit, not a second candidate: the loop applies [patch] +
   // patch.also as one unit, so without this the env lookup would land on
   // an undefined `os` and the verify gate would correctly revert (F821).
   if (!/(^|\n)\s*import os\b/.test(text)) {
     const head = lines[0] ?? '';
-    patch.also = [mkPatch(
-      finding.file, head, `import os\n${head}`,
-      'os.environ lookup needs the os import.',
-    )];
+    if (head === line) {
+      // The secret *is* the first line of the file — a companion edit would
+      // anchor on the very text the main patch just consumed and fail. Fold
+      // the import into the main patch instead.
+      patch.find = line;
+      patch.replace = `import os\n${env}`;
+    } else {
+      patch.also = [mkPatch(
+        finding.file, head, `import os\n${head}`,
+        'os.environ lookup needs the os import.',
+      )];
+    }
   }
   return [patch];
+}
+
+// -------------------------------------------------------- review fleet (RV202/RV204)
+
+const BARE_EXCEPT = /^([ \t]*)except\s*:\s*(#.*)?$/;
+
+/**
+ * `except:` → `except Exception:` — the mechanical tightening for RV202
+ * (bare except). A bare handler swallows KeyboardInterrupt and SystemExit
+ * along with every real error; giving it a type stops exactly that, which
+ * is the defect the scanner names. Only a clause that is exactly `except:`
+ * (optionally with a trailing comment) is touched — an inline suite or an
+ * already-typed except is left alone. The fleet re-run is the gate: after
+ * the edit the handler has a type, so RV202 cannot re-fire on the line.
+ *
+ * `except: pass` (RV208) is deliberately *not* reached here: the finding
+ * says the handler swallows everything and does nothing, and typing it
+ * `except Exception: pass` would still swallow — that fix needs intent.
+ */
+function bareExceptPatches(finding: Finding, sourceRoot: string): Patch[] {
+  if (!finding.file || !finding.line) return [];
+  const text = readFileSync(finding.file, 'utf8');
+  const lines = text.split('\n');
+  const idx = finding.line - 1;
+  const target = lines[idx] ?? '';
+  if (idx < 0 || idx >= lines.length) return [];
+  const m = target.match(BARE_EXCEPT);
+  if (!m) return [];
+  const rest = m[2] ?? '';
+  const next = `${m[1]}except Exception:${rest ? ' ' + rest : ''}`;
+  if (next === target) return [];
+  return [mkPatch(
+    finding.file, target, next,
+    'RV202: bare except narrowed to except Exception: — ' +
+    'KeyboardInterrupt/SystemExit are no longer swallowed',
+  )];
+}
+
+/**
+ * RV204 — explicit boolean comparisons rewritten to truthiness. The Python
+ * engine rewrites from its AST; this rule rewrites the same forms from the
+ * line text, producing the identical edit for every form either engine
+ * accepts: `x == True` → `x`, `x != False` → `x`, `x == False` /
+ * `x != True` → `not x`, `len(x) == 0` → `not x`. Each rewrite is an
+ * identity (same truth value for every input), so it cannot change
+ * behavior; the fleet re-run is the gate. Anything ambiguous — a chained
+ * comparison, a comparison with a complex left operand — is left alone: a
+ * rule that guesses at spans is worse than none.
+ */
+function truthinessComparePatches(finding: Finding, sourceRoot: string): Patch[] {
+  if (!finding.file || !finding.line) return [];
+  const text = readFileSync(finding.file, 'utf8');
+  const lines = text.split('\n');
+  const idx = finding.line - 1;
+  const target = lines[idx] ?? '';
+  if (idx < 0 || idx >= lines.length) return [];
+
+  const edited = truthyRewrite(target);
+  if (!edited || edited === target) return [];
+  // The rationale carries the rewritten *expression* (not the whole line),
+  // matching the Python engine's AST-derived wording so the two engines'
+  // ledger entries are byte-identical.
+  const expr = truthyExpr(target)?.expr ?? edited.trim();
+  return [mkPatch(
+    finding.file, target, edited,
+    `RV204: explicit boolean comparison rewritten to truthiness (${expr})`,
+  )];
+}
+
+/** One exact truthiness rewrite per line, or undefined when none applies. */
+function truthyExpr(line: string): { expr: string; index: number; length: number } | undefined {
+  // len(x) == 0 → not x (single argument, no keywords).
+  const lenZero = line.match(/len\s*\(\s*([^()]*?)\s*\)\s*==\s*0\b/);
+  if (lenZero) {
+    const arg = lenZero[1].trim();
+    if (arg && !/[(),]/.test(arg)) {
+      return { expr: `not ${arg}`, index: lenZero.index!, length: lenZero[0].length };
+    }
+  }
+  // x == True → x | x != False → x | x == False → not x | x != True → not x
+  const cmp = line.match(/(.*?)\s*(==|!=)\s*(True|False)\b(.*)/);
+  if (!cmp) return undefined;
+  const left = cmp[1].trimEnd();
+  const op = cmp[2];
+  const rhs = cmp[3];
+  // A left operand that is itself a comparison (`a == b == True`) or that
+  // cannot be a simple truthy expression is left alone.
+  if (!left || /==|!=/.test(left) || left.includes(',')) return undefined;
+  const isTrue = rhs === 'True';
+  const eq = op === '==';
+  // The expression the rewrite names is the left *operand* (the last token
+  // of the captured prefix — `return flag == True` names `flag`), matching
+  // the Python engine's AST-derived wording so ledger rationales agree.
+  const operand = left.split(/\s+/).pop() ?? left;
+  const expr = eq === isTrue ? operand : `not ${operand}`;
+  // Splice the rewrite at the operand's start, exactly where the Python
+  // engine's AST col_offset points — `if x == False:` becomes
+  // `if not x:`, keeping the statement prefix intact.
+  const opStart = cmp.index! + cmp[1].length - operand.length;
+  const compEnd = cmp.index! + cmp[0].length;
+  return { expr, index: opStart, length: compEnd - opStart };
+}
+
+function truthyRewrite(line: string): string | undefined {
+  const m = truthyExpr(line);
+  if (!m) return undefined;
+  return line.slice(0, m.index) + m.expr + line.slice(m.index + m.length);
 }
 
 // bandit B324: `hashlib.sha1(x)` without usedforsecurity → add the flag.

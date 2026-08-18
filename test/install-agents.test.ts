@@ -8,8 +8,9 @@ import { join, resolve } from 'node:path';
 
 const exec = promisify(execFile);
 
-/** The complete fleet. The list is the test's own contract: the count is
- * ten roles, not the original four — the pusher included. */
+/** The complete fleet. The list is the test's own contract: the ten
+ * repair-loop roles, plus the four review roles (security, semantic,
+ * orchestrator, maintainability) the fleet gained with --review. */
 const FLEET = [
   'kintsugi-checker.md',
   'kintsugi-critic.md',
@@ -19,11 +20,15 @@ const FLEET = [
   'kintsugi-planner.md',
   'kintsugi-pusher.md',
   'kintsugi-researcher.md',
+  'kintsugi-review-maintainability.md',
+  'kintsugi-review-orchestrator.md',
+  'kintsugi-review-security.md',
+  'kintsugi-review-semantic.md',
   'kintsugi-tester.md',
   'kintsugi-verifier.md',
 ].sort();
 
-test('--install-agents ships all ten roles from a fresh skill copy', async () => {
+test('--install-agents ships all fourteen roles from a fresh skill copy', async () => {
   const skill = resolve(import.meta.dirname, '../skills/kintsugi');
   const sourceFleet = join(skill, 'agents');
 

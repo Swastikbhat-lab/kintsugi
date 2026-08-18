@@ -12,16 +12,22 @@ always false positives for a *repair* tool — code that is generated (nobody
 should patch machine output by hand) and style findings inside test files
 (where relaxed rules are conventional). Real test *failures* are never
 suppressed: only style codes (T/P/CC) are, never `py:test` results.
+
+Review-fleet extension (Python engine only): the review agents speak RV0xx
+(security), RV2xx (bug patterns), RV3xx (dependencies), RV4xx (semantic).
+They never enter the loop's queue, so the TS mirror stays exact for every
+code a loop finding can carry — but a fleet finding must score as what it
+is: RV0xx is security, and a hardcoded credential is a hardcoded secret.
 """
 
 import re
 
-_SECURITY = re.compile(r"^B\d{3}$")
+_SECURITY = re.compile(r"^(B\d{3}|RV0\d{2})$")
 _COMPLEXITY = re.compile(r"^CC_[CDEF]$")
 _PERF = re.compile(r"^P\d{3}$")
 _FIXABLE = re.compile(r"^(T201|T202|T203|T001|T105|B105|B324|P101|P103|F841)$")
 _IMPORT = re.compile(r"^(F401|I001|unused_imports)$")
-_HARDCODED = re.compile(r"hardcoded (password|secret|key|token)|api[_-]?key|aws[_-]?secret")
+_HARDCODED = re.compile(r"hardcoded (password|secret|key|token|credential)|api[_-]?key|aws[_-]?secret")
 
 _RANK = {"blocker": 0, "major": 1, "minor": 2}
 

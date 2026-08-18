@@ -17,6 +17,12 @@ import type { Finding } from './types.js';
  *
  * The scoring is a pure function of the finding, and both engines share the
  * exact same arithmetic — so the ordering they converge in is identical.
+ *
+ * Review-fleet extension: the review agents speak RV0xx (security), RV2xx
+ * (bug patterns), RV3xx (dependencies), RV4xx (semantic). They never enter
+ * the loop's queue, so the mirror stays exact for every code a loop finding
+ * can carry — but a fleet finding must score as what it is: RV0xx is
+ * security, and a hardcoded credential is a hardcoded secret.
  */
 
 export interface RiskScore {
@@ -28,12 +34,12 @@ export interface RiskScore {
   scope: number;
 }
 
-const SECURITY = /^B\d{3}$/;
+const SECURITY = /^(B\d{3}|RV0\d{2})$/;
 const COMPLEXITY = /^CC_[CDEF]$/;
 const PERF = /^P\d{3}$/;
 const FIXABLE = /^(T201|T202|T203|T001|T105|B105|B324|P101|P103|F841)$/;
 const IMPORT = /^(F401|I001|unused_imports)$/;
-const HARDCODED = /hardcoded (password|secret|key|token)|api[_-]?key|aws[_-]?secret/;
+const HARDCODED = /hardcoded (password|secret|key|token|credential)|api[_-]?key|aws[_-]?secret/;
 
 export function riskOf(f: Finding): RiskScore {
   const code = f.code ?? '';

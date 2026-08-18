@@ -129,3 +129,156 @@ export function exitCodeFor(s: Summary, quarantinedOk: boolean): number {
   if (quarantinedOk && s.actionableRemaining === 0) return 0;
   return 1;
 }
+
+// ------------------------------------------------------------- review fleet
+
+// The review report — CodeGuardian's review-only output, rebuilt on the
+// engine's report conventions. `--review` writes nothing to the repo; the
+// report is the entire deliverable.
+
+const relPath = (sourceRoot: string, f: string) =>
+  relative(resolve(sourceRoot), resolve(f)).replace(/\\/g, '/');
+
+const esc = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+interface ReviewReportLike {
+  findings: Array<Finding & { agent?: string; risk?: { level?: string }; suggestion?: string; repair?: string }>;
+  dropped: number;
+  files: number;
+  agents: Record<string, number>;
+  engineReviewers: string[];
+  semantic: { skipped?: boolean; files?: number; tokens?: number; cost?: number };
+}
+
+/** Machine-readable review report: every finding with its file, line,
+ * code, severity, reviewer, message and risk score. */
+export function reviewJson(report: ReviewReportLike, sourceRoot: string) {
+  const findings = report.findings.map((f) => {
+    const entry: Record<string, unknown> = {
+      file: relPath(sourceRoot, f.file ?? ''),
+      line: f.line,
+      code: f.code,
+      severity: f.severity,
+      agent: f.agent ?? f.check,
+      message: (f.evidence.message ?? '') as string,
+      risk: f.risk?.level ?? '',
+    };
+    if (f.repair) entry.repair = f.repair;
+    if (f.suggestion) entry.suggestion = f.suggestion;
+    return entry;
+  });
+  return {
+    files: report.files,
+    findings,
+    count: findings.length,
+    byAgent: report.agents,
+    engineReviewers: report.engineReviewers,
+    semantic: report.semantic,
+  };
+}
+
+/** Human review report — findings grouped blocker → major → minor, each
+ * with its file:line anchor, reviewer, risk level, and the offending
+ * line, so a human (or the repair loop's planner) can act on it. */
+export function reviewMarkdown(report: ReviewReportLike, sourceRoot: string): string {
+  const out: string[] = [];
+  out.push('# Kintsugi review fleet');
+  out.push('');
+  const findings = report.findings;
+  const counts = Object.entries(report.agents).sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([a, c]) => `${a} ${c}`).join(', ');
+  let head = `${report.files} file(s) reviewed · ${findings.length} finding(s)`;
+  if (counts) head += ` · ${counts}`;
+  out.push(head);
+  const sem = report.semantic;
+  if (sem.skipped) {
+    out.push('Semantic reviewer: skipped — no model configured (set ANTHROPIC_API_KEY)');
+  } else if (sem.files) {
+    out.push(`Semantic reviewer: ${sem.files} file(s) · ${sem.tokens ?? 0} tokens · $${(sem.cost ?? 0).toFixed(3)}`);
+  }
+  if (report.dropped) {
+    out.push(`Suppressed: ${report.dropped} finding(s) — generated code, style in tests, or domain complexity`);
+  }
+  out.push('');
+
+  const groups: Record<string, Array<Finding & { agent?: string; risk?: { level?: string }; suggestion?: string }>> = {};
+  for (const f of findings) (groups[f.severity] ??= []).push(f);
+  for (const sev of ['blocker', 'major', 'minor']) {
+    const group = groups[sev] ?? [];
+    if (!group.length) continue;
+    out.push(`## ${sev.toUpperCase()} (${group.length})`);
+    for (const f of group) {
+      const rel = relPath(sourceRoot, f.file ?? '');
+      const code = f.code ?? '';
+      const message = (f.evidence.message ?? '') as string;
+      const agent = f.agent ?? f.check;
+      const risk = f.risk?.level ?? '';
+      out.push(`\n- **${code}** \`${rel}:${f.line}\` — ${message} [${agent} · ${risk}]`);
+      const snippet = f.evidence.snippet as string | undefined;
+      if (snippet) out.push(`  \`\`\`\n  ${snippet}\n  \`\`\``);
+      if (f.suggestion) out.push(`  → ${f.suggestion}`);
+    }
+  }
+  if (!findings.length) out.push('No findings — the fleet is quiet.');
+  out.push('');
+  return out.join('\n');
+}
+
+/** Self-contained HTML report (no external assets) — the CodeGuardian
+ * report.html shape, rebuilt for the fleet. Escaped throughout. */
+export function reviewHtml(report: ReviewReportLike, sourceRoot: string): string {
+  const findings = report.findings;
+  const rows: string[] = [];
+  for (const f of findings) {
+    const rel = esc(relPath(sourceRoot, f.file ?? ''));
+    const code = esc(f.code ?? '');
+    const message = esc((f.evidence.message ?? '') as string);
+    const snippet = esc((f.evidence.snippet ?? '') as string);
+    const agent = esc(f.agent ?? f.check ?? '');
+    const risk = esc(f.risk?.level ?? '');
+    const suggestion = esc(f.suggestion ?? '');
+    const sev = esc(f.severity);
+    rows.push(
+      `<tr class="${sev}"><td><span class="sev">${sev}</span></td>` +
+      `<td><code>${code}</code></td>` +
+      `<td><code>${rel}:${f.line}</code></td>` +
+      `<td>${message}</td>` +
+      `<td>${agent}</td><td>${risk}</td></tr>`,
+    );
+    if (snippet) {
+      rows.push(`<tr class="${sev} snippet"><td></td><td colspan="5"><pre>${snippet}</pre></td></tr>`);
+    }
+    if (suggestion) {
+      rows.push(`<tr class="${sev} suggestion"><td></td><td colspan="5">→ ${suggestion}</td></tr>`);
+    }
+  }
+  const counts = Object.entries(report.agents).sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([a, c]) => `<span class="agent">${esc(a)}: ${c}</span>`).join('');
+  const sem = report.semantic;
+  let semLine: string;
+  if (sem.skipped) semLine = 'Semantic reviewer skipped (no model configured)';
+  else if (sem.files) semLine = `Semantic reviewer: ${sem.files} file(s), ${sem.tokens ?? 0} tokens, $${(sem.cost ?? 0).toFixed(3)}`;
+  else semLine = 'Semantic reviewer: not run';
+  return (
+    '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+    '<title>Kintsugi review</title><style>' +
+    'body{font-family:system-ui,sans-serif;margin:2rem;color:#1a1a1a}' +
+    'h1{font-size:1.4rem}.agent{margin-right:1rem;font-size:.85rem;color:#555}' +
+    'table{border-collapse:collapse;width:100%;margin-top:1rem}' +
+    'td,th{border:1px solid #ddd;padding:.4rem .6rem;font-size:.9rem;' +
+    'vertical-align:top;text-align:left}' +
+    'pre{white-space:pre-wrap;margin:0;font-size:.8rem;color:#444}' +
+    '.blocker .sev{color:#c00;font-weight:700}.major .sev{color:#d2691e;' +
+    'font-weight:700}.minor .sev{color:#888}' +
+    'tr.snippet td{background:#f7f7f7}.tr.suggestion td{color:#333}' +
+    '</style></head><body>' +
+    `<h1>Kintsugi review fleet</h1>` +
+    `<p>${report.files} file(s) reviewed · ${findings.length} finding(s) · ${counts}</p>` +
+    `<p>${semLine}</p>` +
+    `<table><thead><tr><th>Severity</th><th>Code</th><th>Location</th>` +
+    '<th>Message</th><th>Reviewer</th><th>Risk</th></tr></thead><tbody>' +
+    rows.join('') +
+    '</tbody></table></body></html>'
+  );
+}

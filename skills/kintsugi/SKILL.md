@@ -27,6 +27,7 @@ skill installed:
 ~/.claude/skills/kintsugi/scripts/run-loop.sh --source .          # repair
 ~/.claude/skills/kintsugi/scripts/run-loop.sh --source . --watch  # keep repairing as it drifts
 ~/.claude/skills/kintsugi/scripts/run-loop.sh --install-agents    # ship the observer/healer/critic/verifier subagents
+~/.claude/skills/kintsugi/scripts/run-loop.sh --review --source . # CodeGuardian review fleet: security, bugs, deps, semantic — writes nothing
 ~/.claude/skills/kintsugi/scripts/run-loop.sh --selfcheck         # verify the install: boots the engine, runs the fixture dry
 ```
 
@@ -34,6 +35,22 @@ skill installed:
 couple of seconds after each change settles, ignoring its own writes so a
 repair never re-triggers itself. `--interval <secs>` adds a periodic
 re-check for drift that doesn't touch files.
+
+`--review` runs the **review fleet** — the CodeGuardian multi-agent review
+rebuilt into the engine (security, bug patterns, dependency hygiene, perf,
+best practices, bandit, radon, and a semantic model reviewer with RAG
+context). It writes nothing, reports worst-first, and exits 1 when
+blocker/major findings exist, so it gates a PR the way the loop gates a
+pipeline. Set `ANTHROPIC_API_KEY` to arm the semantic reviewer; without it
+the rule agents still run. `--review --llm-mock reviews.json` replays the
+semantic verdicts keyless. The reviewer roles ship as subagents too
+(`kintsugi-review-*`).
+
+`--review --fix` closes the circle — the loop consumes the fleet's
+findings: RV011 secrets, RV202 bare excepts, and RV204 truthiness (plus
+the engine's P/T/F/B codes) are patched and verified by re-running the
+fleet, and the rest quarantine in the ledger. `--fix --dry` surveys
+patchability and writes nothing.
 
 The script locates (or bootstraps) the engine at `~/.kintsugi/engine` and
 resolves relative paths against the repo you run it from. In the engine repo
@@ -162,9 +179,12 @@ repetition safe. See GRAPH.md for the topology.
 
 ## Deeper reading
 
-- [LOOP.md](LOOP.md) — the five phases and the reasoning behind each.
+- [LOOP.md](LOOP.md) — the five phases, the ledger, and the watch-mode
+  graph of the resident loop.
 - [GRAPH.md](GRAPH.md) — the multi-agent work graph, and why the tail is
   serial.
+- [REVIEW.md](REVIEW.md) — the review fleet: many reviewers, one gate,
+  and the `--fix` repair pass.
 - [REFERENCE.md](REFERENCE.md) — check config, parsers, patch format,
   ledger, CLI flags, mock proposals.
 

@@ -108,8 +108,8 @@ if [[ " $* " == *" --install-agents "* ]]; then
   [[ -f "$AGENT_SRC/kintsugi-observer.md" ]] || { echo "kintsugi: agent definitions not found at $AGENT_SRC" >&2; exit 1; }
   mkdir -p "$HOME/.claude/agents"
   cp "$AGENT_SRC"/kintsugi-*.md "$HOME/.claude/agents/"
-  echo "kintsugi: installed the fleet (observer, researcher, planner, tester, healer, critic, verifier, checker, overseer, pusher) → $HOME/.claude/agents/" >&2
-  echo "kintsugi: drive it by hand — ask kintsugi-researcher to localize a defect, kintsugi-tester to write its repro, kintsugi-healer to propose a repair, kintsugi-verifier to apply and prove it." >&2
+  echo "kintsugi: installed the fleet (observer, researcher, planner, tester, healer, critic, verifier, checker, overseer, pusher + review: orchestrator, security, semantic, maintainability) → $HOME/.claude/agents/" >&2
+  echo "kintsugi: drive it by hand — ask kintsugi-researcher to localize a defect, kintsugi-tester to write its repro, kintsugi-healer to propose a repair, kintsugi-verifier to apply and prove it; ask kintsugi-review-orchestrator to run the review fleet." >&2
   exit 0
 fi
 
@@ -159,7 +159,12 @@ fi
 SRC="$(resolve_source "$@")"
 
 RUNNER="${KINTSUGI_RUNNER:-}"
-if [[ -z "$RUNNER" ]]; then
+# The review fleet (--review) lives in the Python engine and scans any repo
+# — security, bug patterns, deps, perf, best-practices, bandit, radon,
+# semantic — so it always takes the Python runner, no matter the toolchain.
+if [[ " $* " == *" --review "* ]]; then
+  RUNNER=python
+elif [[ -z "$RUNNER" ]]; then
   if is_python_repo "$SRC" && { command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; }; then
     RUNNER=python
   else

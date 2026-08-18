@@ -42,7 +42,7 @@ export interface LoadedConfig {
 /** Availability probe — returns true when the command exits 0. */
 export type ToolProbe = (command: string) => Promise<boolean>;
 
-async function probeCommand(command: string): Promise<boolean> {
+export async function probeCommand(command: string): Promise<boolean> {
   return new Promise((resolvePromise) => {
     const env = { ...process.env };
     // Same contract as runCheck: a probe is an external command, never a
@@ -131,7 +131,7 @@ function npmChecks(sourceRoot: string): CheckDef[] {
 
 const PY_MARKERS = ['pyproject.toml', 'setup.py', 'setup.cfg', 'Pipfile', 'poetry.lock'];
 
-async function pythonChecks(sourceRoot: string, probe: ToolProbe): Promise<CheckDef[]> {
+export async function pythonChecks(sourceRoot: string, probe: ToolProbe): Promise<CheckDef[]> {
   const isPython =
     PY_MARKERS.some((m) => existsSync(resolve(sourceRoot, m))) ||
     readdirSync(sourceRoot).some((n) => /^requirements.*\.txt$/.test(n));

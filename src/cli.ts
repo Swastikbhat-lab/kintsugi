@@ -1,9 +1,12 @@
 import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { watch as fsWatch } from 'node:fs';
 import { auditTrace, createAuditClient, printAudit } from './audit.js';
 import { Loop } from './loop.js';
 import { loadConfig } from './config.js';
-import { summarise, summaryLines, reportJson, exitCodeFor } from './report.js';
+import { createProvider } from './provider.js';
+import { summarise, summaryLines, reportJson, exitCodeFor, reviewHtml, reviewJson, reviewMarkdown } from './report.js';
+import { repairReview, runReview } from './review.js';
 import { costUsd } from './tracer.js';
 import { WatchSession, snapshotTree, changedPaths } from './watch.js';
 import { pushBranch } from './git.js';
@@ -31,6 +34,8 @@ for (let i = 2; i < process.argv.length; i++) {
   }
 }
 
+const sourceRoot = resolve(args.get('source') ?? '.');
+
 // Audit mode: no loop runs, no source needed — read a finished run's trace
 // from Langfuse and print the per-finding cost table.
 if (args.has('trace')) {
@@ -44,7 +49,68 @@ if (args.has('trace')) {
   process.exit(0);
 }
 
-const sourceRoot = resolve(args.get('source') ?? '.');
+// Review mode: no loop runs, nothing written — the CodeGuardian review
+// fleet (security, bug patterns, deps, the engine's own scanners, and the
+// semantic reviewer when a model is configured) reports on the code. Exits
+// 1 when blocker/major findings exist, so it can gate a PR the way the
+// loop gates a pipeline.
+if (args.has('review')) {
+  // --review --fix: the loop consumes the fleet's findings. Findings with
+  // an exact rule (RV011 secrets, RV202 bare excepts, RV204 truthiness,
+  // plus the engine codes the loop already heals) are patched and verified
+  // by re-running the fleet; everything else is quarantined with evidence,
+  // like the loop does. --dry surveys patchability and writes nothing.
+  if (args.has('fix')) {
+    const state = await repairReview(
+      sourceRoot,
+      args.has('dry'),
+      args.get('state'),
+    );
+    const summary = summarise(state, state.actionable);
+    if (args.has('json')) {
+      console.log(JSON.stringify(reportJson(summary, sourceRoot), null, 2));
+    } else {
+      console.log(`\n  ${summaryLines(summary, sourceRoot).join('\n  ')}\n`);
+    }
+    if (args.has('review-html')) {
+      const path = resolve(args.get('review-html')!);
+      try {
+        writeFileSync(path, reviewHtml(await runReview(sourceRoot, null), sourceRoot));
+      } catch (err) {
+        console.error(`kintsugi: cannot write ${path}: ${(err as Error).message}`);
+        process.exit(2);
+      }
+    }
+    process.exit(exitCodeFor(summary, args.has('quarantined-ok')));
+  }
+
+  let provider: Awaited<ReturnType<typeof createProvider>> = null;
+  try {
+    provider = await createProvider({ llmMock: args.get('llm-mock') });
+  } catch (err) {
+    console.error(`kintsugi: ${(err as Error).message}`);
+    process.exit(2);
+  }
+  const maxSemantic = args.has('review-max') ? Number(args.get('review-max')) : undefined;
+  const report = await runReview(sourceRoot, provider, maxSemantic);
+  if (args.has('json')) {
+    console.log(JSON.stringify(reviewJson(report, sourceRoot), null, 2));
+  } else {
+    console.log(reviewMarkdown(report, sourceRoot));
+  }
+  if (args.has('review-html')) {
+    const path = resolve(args.get('review-html')!);
+    try {
+      writeFileSync(path, reviewHtml(report, sourceRoot));
+    } catch (err) {
+      console.error(`kintsugi: cannot write ${path}: ${(err as Error).message}`);
+      process.exit(2);
+    }
+  }
+  const gate = report.findings.filter((f) => f.severity === 'blocker' || f.severity === 'major');
+  process.exit(gate.length ? 1 : 0);
+}
+
 // An explicit --config is resolved against where the command was run; the
 // default (no flag) stays <source>/kintsugi.config.json.
 const configPath = args.get('config') ? resolve(args.get('config')!) : undefined;
@@ -93,7 +159,20 @@ if (checks.length === 0) {
     '  --trace <id>         audit a finished run: read its Langfuse trace and\n' +
     '                       print the per-finding cost table (needs LANGFUSE keys)\n' +
     '  --audit-log <path>   append one NDJSON line per repair attempt plus a\n' +
-    '                       run summary (fingerprint, outcome, cost) — no service',
+    '                       run summary (fingerprint, outcome, cost) — no service\n' +
+    '  --review             run the CodeGuardian review fleet (security, bug\n' +
+    '                       patterns, deps, perf, best-practices, bandit, radon,\n' +
+    '                       semantic) over the source — writes nothing. Exits 1\n' +
+    '                       when blocker/major findings exist, so it gates a PR\n' +
+    '  --fix                with --review: repair the mechanically-fixable\n' +
+    '                       findings (RV011 secrets, RV202 bare excepts, RV204\n' +
+    '                       truthiness, and the loop\'s engine codes) — every\n' +
+    '                       patch verified by re-running the fleet, attempts\n' +
+    '                       recorded in the ledger; the rest quarantine\n' +
+    '                       (--fix --dry surveys patchability, writes nothing)\n' +
+    '  --review-html <path> with --review: also write a self-contained HTML report\n' +
+    '  --review-max <n>     with --review: cap the semantic reviewer at n files\n' +
+    '                       (default 20)',
   );
   process.exit(2);
 }

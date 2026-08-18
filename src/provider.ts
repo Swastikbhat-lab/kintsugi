@@ -95,6 +95,20 @@ export interface Provider {
     finding: Finding,
     question: string,
   ): Promise<{ verdict: 'keep' | 'drop'; reason: string } | null>;
+  /**
+   * The review fleet's semantic agent: a model reading one file with RAG
+   * context and reporting RV4xx findings. The prompt carries the file
+   * name, the code, and the finding taxonomy; the reply must be
+   * `{ findings: [{ line, severity, code, message, suggestion }] }` — the
+   * same contract the Python engine's provider._call serves. Providers
+   * that cannot review return null and the fleet runs rules-only (the
+   * semantic reviewer is optional by design).
+   */
+  review?(
+    system: string,
+    prompt: string,
+    schema: unknown,
+  ): Promise<{ findings: any[] } | null>;
 }
 
 export function createProvider(config: { llmMock?: string }): Promise<Provider | null> {
@@ -173,6 +187,31 @@ export class MockProvider implements Provider {
   /** The tester replays only what its entries declare, like localize. */
   async reproduce(finding: Finding): Promise<ReproTest | null> {
     return this.matches(finding)?.repro ?? null;
+  }
+
+  /**
+   * Replay canned review findings — the keyless way to exercise the review
+   * fleet's semantic agent. The prompt is not parsed; entries declare
+   * `match.contains` (a filename) to target a specific file, so a mock
+   * review file can give each fixture file its own verdict.
+   *
+   * File shape:
+   *
+   *     [ { "match": { "contains": "app.py" },
+   *         "reviews": [
+   *           { "line": 3, "severity": "major", "code": "RV401",
+   *             "message": "...", "suggestion": "..." } ] } ]
+   */
+  async review(system: string, prompt: string, _schema: unknown): Promise<{ findings: any[] } | null> {
+    for (const entry of this.entries) {
+      const m = entry.match;
+      if (m.contains && !prompt.includes(m.contains)) continue;
+      if (!('reviews' in (entry as any))) continue;
+      this.lastUsage = (entry as any).usage ?? null;
+      return { findings: (entry as any).reviews ?? [] };
+    }
+    this.lastUsage = null;
+    return { findings: [] };
   }
 
   async propose(
@@ -863,6 +902,12 @@ export class ClaudeProvider implements Provider {
     // discarded by the loop's red check anyway, so declare it as none.
     if (!reproFile || !content) return null;
     return { file: reproFile, content };
+  }
+
+  /** The review fleet's semantic agent — a real model call, same contract
+   * as propose/critique. */
+  async review(system: string, prompt: string, schema: unknown): Promise<{ findings: any[] } | null> {
+    return this.call(system, prompt, schema);
   }
 
   async critique(patch: Patch, finding: Finding, question: string) {

@@ -209,6 +209,30 @@ class MockProvider:
         self.last_usage = entry.get("usage") or None
         return out
 
+    def _call(self, system: str, prompt: str, schema: dict):
+        """Replay canned review findings — the keyless way to exercise the
+        review fleet's semantic agent. The prompt is not parsed; entries
+        declare `match.contains` (a filename) to target a specific file, so
+        a mock review file can give each fixture file its own verdict.
+
+        File shape:
+
+            [ { "match": { "contains": "app.py" },
+                "reviews": [
+                  { "line": 3, "severity": "major", "code": "RV401",
+                    "message": "...", "suggestion": "..." } ] } ]
+        """
+        for entry in self.entries:
+            m = entry.get("match", {})
+            if m.get("contains") and m["contains"] not in prompt:
+                continue
+            if "reviews" not in entry:
+                continue
+            self.last_usage = entry.get("usage") or None
+            return {"findings": entry["reviews"]}
+        self.last_usage = None
+        return {"findings": []}
+
 
 # ------------------------------------------------------------- claude
 

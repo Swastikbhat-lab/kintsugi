@@ -36,6 +36,27 @@ cd kintsugi && npx tsx src/cli.ts --target . --source <repo-path> --checks check
 cd kintsugi && npx tsx src/cli.ts --target . --source <repo-path> --checks checks.json --git --branch kintsugi/fixes
 ```
 
+### Code review (writes nothing)
+
+```bash
+cd kintsugi/py && python -m kintsugi --source <repo-path> --review
+```
+
+The review fleet — the CodeGuardian multi-agent review rebuilt into the
+engine — runs security, bug patterns, dependency hygiene, perf, best
+practices, bandit, radon, and a semantic model reviewer (when
+`ANTHROPIC_API_KEY` is set; `--llm-mock reviews.json` replays it keyless)
+over the source in parallel, then merges, dedupes, suppresses and risk-scores
+the verdicts into a worst-first report. Exits 1 when blocker/major findings
+exist, so it gates a PR. The reviewer roles ship as subagents
+(`kintsugi-review-*`).
+
+Add `--fix` and the loop consumes the fleet directly: RV011 secrets, RV202
+bare excepts and RV204 truthiness (plus the engine's P/T/F/B codes) are
+patched, verified by re-running the fleet, and recorded in the ledger; the
+rest quarantine with evidence. `--fix --dry` surveys patchability and
+writes nothing.
+
 ## The checks file (checks.json)
 
 This is the heart of Kintsugi — it tells the loop what to check and how to parse the output:

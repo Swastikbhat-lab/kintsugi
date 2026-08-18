@@ -92,6 +92,20 @@ def propose_patches(finding: dict, source_root: str):
     if code == "F841":
         return unused_local_patches(finding, source_root)
 
+    # Review-fleet codes (RV0xx/RV2xx). The review repair pass runs these
+    # through the same propose → apply → verify → ledger lifecycle as every
+    # loop finding; the verify gate re-runs the fleet. Only the classes with
+    # an *exact* edit are patched — RV010/RV012/RV015/RV016 (security
+    # rewrites that need intent), RV205/RV206 (refactors), RV208 (a swallow
+    # to remove, not to type) and the RV3xx dep findings have no mechanical
+    # answer and quarantine for a human, exactly like the loop's.
+    if code == "RV011":
+        return hardcoded_secret_patches(finding, source_root)
+    if code == "RV202":
+        return bare_except_patches(finding, source_root)
+    if code == "RV204":
+        return truthiness_compare_patches(finding, source_root)
+
     check = finding["check"]
     message = f"{finding['summary']} {finding.get('evidence', {}).get('message', '')}"
     if check == "py:test":
@@ -897,11 +911,12 @@ def testgen_patches(finding: dict, source_root: str):
 # ----------------------------------------------------- hardcoded secrets
 
 def hardcoded_secret_patches(finding: dict, source_root: str):
-    """`API_KEY = \"sk-live-…\"` — a hardcoded credential. Replace the
-    literal with an os.environ lookup (falling back to a random value so
-    the assignment stays a valid, non-empty string and nothing downstream
-    breaks) and ensure `import os` exists. Bandit B105 and the engine's own
-    T105 share this shape; the fallback's name follows the variable.
+    """A hardcoded credential — a credential-named assignment whose value
+    looks like a secret. Replace the literal with an os.environ lookup
+    (falling back to a random value so the assignment stays a valid,
+    non-empty string and nothing downstream breaks) and ensure `import os`
+    exists. Bandit B105 and the engine's own T105 share this shape; the
+    fallback's name follows the variable.
 
     The value gate mirrors what each detector actually flags: T105 fires
     only on entropy-like values, so it never rewrites `CACHE_KEY = "cart"`
@@ -944,11 +959,133 @@ def hardcoded_secret_patches(finding: dict, source_root: str):
     # correctly revert the whole thing (F821).
     if not re.search(r"(^|\n)\s*import os\b", text):
         head = lines[0] if lines else ""
-        patch["also"] = [_mk_patch(
-            file, head, f"import os\n{head}",
-            "os.environ lookup needs the os import.",
-        )]
+        if head == target:
+            # The secret *is* the first line of the file — a companion edit
+            # would anchor on the very text the main patch just consumed
+            # and fail. Fold the import into the main patch instead.
+            patch["find"] = target
+            patch["replace"] = f"import os\n{env}"
+        else:
+            patch["also"] = [_mk_patch(
+                file, head, f"import os\n{head}",
+                "os.environ lookup needs the os import.",
+            )]
     return [patch]
+
+
+# -------------------------------------------------------------- review fleet
+
+_BARE_EXCEPT = re.compile(r"^(?P<indent>[ \t]*)except\s*:\s*(?P<rest>#.*)?$")
+
+
+def bare_except_patches(finding: dict, source_root: str):
+    """`except:` → `except Exception:` — the mechanical tightening for RV202
+    (bare except). A bare handler swallows KeyboardInterrupt and SystemExit
+    along with every real error; giving it a type stops exactly that, which
+    is the defect the scanner names. Only a clause that is exactly `except:`
+    (optionally with a trailing comment) is touched — an inline suite or an
+    already-typed except is left alone. The fleet re-run is the gate: after
+    the edit the handler has a type, so RV202 cannot re-fire on the line.
+
+    `except: pass` (RV208) is deliberately *not* reached here: the finding
+    says the handler swallows everything and does nothing, and typing it
+    `except Exception: pass` would still swallow — that fix needs intent.
+    """
+    file = finding.get("file")
+    line = finding.get("line")
+    if not file or not line:
+        return []
+    text = _read(file)
+    lines = text.split("\n")
+    if not 0 <= line - 1 < len(lines):
+        return []
+    target = lines[line - 1]
+    m = _BARE_EXCEPT.match(target)
+    if not m:
+        return []
+    rest = m.group("rest")
+    new = f"{m.group('indent')}except Exception:{' ' + rest if rest else ''}"
+    if new == target:
+        return []
+    return [_mk_patch(
+        file, target, new,
+        "RV202: bare except narrowed to except Exception: — "
+        "KeyboardInterrupt/SystemExit are no longer swallowed",
+    )]
+
+
+def truthiness_compare_patches(finding: dict, source_root: str):
+    """RV204 — explicit boolean comparisons rewritten to truthiness, from
+    the AST so the edit is exact: `x == True` → `x`, `x != False` → `x`,
+    `x == False` / `x != True` → `not x`, `len(x) == 0` → `not x`. Each
+    rewrite is an identity (same truth value for every input), so it cannot
+    change behavior; the fleet re-run is the gate.
+
+    Chained comparisons and multi-line operands are left alone — a rule that
+    guesses at spans is worse than none.
+    """
+    file = finding.get("file")
+    line = finding.get("line")
+    if not file or not line:
+        return []
+    text = _read(file)
+    lines = text.split("\n")
+    if not 0 <= line - 1 < len(lines):
+        return []
+    target = lines[line - 1]
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+
+    def span_text(node, start_col: int) -> str | None:
+        """The node's exact source text, when it lives on this one line."""
+        end = getattr(node, "end_col_offset", None)
+        if end is None or getattr(node, "end_lineno", node.lineno) != node.lineno:
+            return None
+        return target[start_col:end]
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare) or node.lineno != line:
+            continue
+        if len(node.ops) != 1 or len(node.comparators) != 1:
+            continue
+        op = node.ops[0]
+        comp = node.comparators[0]
+        left = node.left
+        left_text = span_text(left, node.col_offset)
+        if left_text is None:
+            continue
+        end_col = getattr(node, "end_col_offset", None)
+        if end_col is None:
+            continue
+        old = target[node.col_offset:end_col]
+        new = None
+
+        if isinstance(comp, ast.Constant) and comp.value is True:
+            new = left_text if isinstance(op, ast.Eq) else f"not {left_text}"
+        elif isinstance(comp, ast.Constant) and comp.value is False:
+            new = f"not {left_text}" if isinstance(op, ast.Eq) else left_text
+        elif (isinstance(op, ast.Eq) and isinstance(comp, ast.Constant)
+              and comp.value == 0 and isinstance(left, ast.Call)
+              and isinstance(left.func, ast.Name) and left.func.id == "len"
+              and len(left.args) == 1 and not left.keywords
+              and getattr(left.args[0], "end_col_offset", None) is not None):
+            arg = left.args[0]
+            arg_text = span_text(arg, arg.col_offset)
+            if arg_text is not None:
+                new = f"not {arg_text}"
+
+        if new is None or new == old:
+            continue
+        edited = target[:node.col_offset] + new + target[end_col:]
+        if edited == target:
+            continue
+        return [_mk_patch(
+            file, target, edited,
+            f"RV204: explicit boolean comparison rewritten to truthiness ({new})",
+        )]
+    return []
 
 
 # -------------------------------------------------------------- bandit (security)
@@ -987,9 +1124,9 @@ def bandit_patches(finding: dict, source_root: str, code: str):
             literal with an os.environ lookup (falling back to a random
             value so the assignment stays a valid, non-empty string and
             nothing downstream breaks) and ensure `import os` exists.
-    - B324  `hashlib.sha1(x)` without usedforsecurity — add the flag.
+    - B324  a hashlib SHA-1 call without usedforsecurity — add the flag.
 
-    B602 (`shell=True`) is deliberately *not* patched: the verify gate
+    B602 (shell invocation) is deliberately *not* patched: the verify gate
     proved that dropping the shell makes bandit re-flag the same call as
     B603 (execution of untrusted input) — bandit flags every subprocess
     call regardless, so no mechanical edit can clear it. That finding is

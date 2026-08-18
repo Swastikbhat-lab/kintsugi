@@ -1,4 +1,5 @@
 import { resolve, isAbsolute, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
 import type { Finding } from './types.js';
 import { fingerprint } from './fingerprint.js';
 
@@ -16,7 +17,7 @@ import { fingerprint } from './fingerprint.js';
 // caches Python toolchains drop inside the repo. A real repo can name a
 // directory `venv`, but for a repair tool the cost of skipping beats the
 // cost of healing site-packages.
-const SKIP =
+export const SKIP =
   /(^|[\\/])(node_modules|dist|build|\.git|\.venv|venv|site-packages|dist-packages|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|target)([\\/]|$)/;
 
 /**
@@ -347,6 +348,64 @@ export function parseStrict(output: string, cwd: string, check: string): Finding
       line,
       code,
       evidence: { message, ...(col !== undefined ? { col } : {}), ...(code ? { code } : {}) },
+    });
+  }
+  return findings;
+}
+
+// ------------------------------------------------------------- review fleet
+
+/**
+ * The review fleet's line contract — what `review_scan.py` emits (the
+ * Python rule agents, exposed as a CLI so the Node engine can run them)
+ * and what the Python engine's in-process scanners produce:
+ *
+ *   src/app.py:12: RV010 blocker SQL query built with string interpolation
+ *
+ * `path:line:` anchors the finding exactly like strict; the message is
+ * three tokens — the machine code, the severity (the rule tables attach it
+ * per rule: RV011 is blocker, RV202 is major, RV204 is minor), and the
+ * bare message the Python scanner recorded. A finding recovered here is
+ * byte-identical to the Python engine's in-process finding, fingerprint
+ * and all — the fleet speaks one vocabulary because it has one
+ * implementation.
+ */
+export function parseReview(output: string, cwd: string, check: string): Finding[] {
+  const findings: Finding[] = [];
+  const re = /^\s*(?:(?:([A-Za-z]):)?([^:\s]+):(\d+):\s*([A-Z]+\d+)\s+(blocker|major|minor)\s+(.*))$/;
+  for (const raw of output.split('\n')) {
+    // Trim CR/LF and padding: script output on Windows is CRLF, and a
+    // trailing `\r` defeats the `$` anchor.
+    const m = raw.trim().match(re);
+    if (!m) continue;
+    const head = (m[1] ? m[1] + ':' : '') + m[2];
+    if (!(/\.\w+$/.test(head) || /[\\/]/.test(head))) continue;
+    const file = normalizePath(head, cwd);
+    if (!file) continue;
+    const line = Number(m[3]);
+    const code = m[4];
+    const severity = m[5] as Finding['severity'];
+    const message = m[6].trim();
+    // Recover the snippet the Python scanner recorded at scan time by
+    // reading the same line — so the markdown/HTML reports render
+    // identically in both engines.
+    let snippet: string | undefined;
+    try {
+      snippet = readFileSync(file, 'utf8').split('\n')[line - 1]?.trim() || undefined;
+    } catch {
+      // The file vanished mid-review; the finding still stands, minus the
+      // snippet — same shape the Python engine produces for an unreadable
+      // line.
+    }
+    findings.push({
+      fingerprint: fingerprint(check, file, code, message),
+      check,
+      severity,
+      summary: `${code} ${message}`,
+      file,
+      line,
+      code,
+      evidence: { message, code, ...(snippet ? { snippet } : {}) },
     });
   }
   return findings;

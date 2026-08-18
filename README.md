@@ -148,6 +148,70 @@ over the finding queue, its Langfuse tracing was rebuilt on *real* token
 usage, and its test generator became a repair strategy — every fix still
 proven by re-running the checks.
 
+**The review fleet — CodeGuardian, whole.** The multi-agent review
+CodeGuardian coordinated through its "graph" now lives in the engine as
+`--review`: security, bug patterns, dependency hygiene, perf, best
+practices, complexity, bandit, and a **semantic reviewer** run over the
+code in parallel, their verdicts are deduped, suppressed and risk-scored on
+the same four dimensions as loop findings, and the merged report —
+Markdown, JSON, or a self-contained HTML page — is ordered worst-first. The
+semantic reviewer reads each file with RAG context (symbol map + surrounding
+lines) through the model seam, and is skipped when no `ANTHROPIC_API_KEY`
+is configured — `--review` with no key still runs every rule agent.
+`--review --llm-mock reviews.json` replays its verdicts keyless.
+
+The review writes nothing by default — the fleet reports, the loop heals —
+and exits `1` when blocker/major findings exist, so it gates a PR the way
+the loop gates a pipeline. Its reviewer roles (orchestrator, security,
+semantic, maintainability) ship in the plugin's agent fleet as
+`agents/kintsugi-review-*.md`. The fleet's topology — fan-out, merge,
+gate, and the `--fix` repair pass — is documented in
+[skills/kintsugi/REVIEW.md](skills/kintsugi/REVIEW.md).
+
+```mermaid
+flowchart LR
+    S1["security (RV0xx)"] --> M["merge: dedupe · suppress · risk-score"]
+    S2["bug patterns (RV2xx)"] --> M
+    S3["deps (RV3xx)"] --> M
+    S4["engine scanners (P/T/B/CC)"] --> M
+    S5["semantic (RV4xx, model)"] --> M
+    M --> Q["worst-first queue"]
+    Q --> R["report: markdown · JSON · HTML"]
+    R --> G{"blocker/major remain?"}
+    G -->|"no ✓"| Z["exit 0"]
+    G -->|"yes ✗"| X["exit 1 — gates the PR"]
+```
+
+**`--review --fix` closes the circle: the loop consumes the fleet's
+findings directly.** RV findings with an exact rule (RV011 hardcoded
+secrets, RV202 bare excepts, RV204 explicit boolean comparisons) go
+through the same propose → apply → verify → ledger lifecycle as any loop
+finding — with the fleet as the verify gate's checks: a patch is kept only
+if the finding's own (file, line, code) anchor is gone *and* no new fleet
+finding appeared anywhere, then the attempt is recorded in the ledger so a
+dead end is never retried. Everything the rules cannot reach (RV010 SQLi
+rewrites, RV3xx dependency pins, RV4xx semantic findings) is quarantined
+with evidence, exactly like the loop quarantines. The engine's own scanner
+findings (P101, T201, F841, B105…) join the pass through the existing
+rules. The verify gate for a review repair proves the defect class is gone,
+not that behavior is unchanged.
+
+The repair pass is the loop inside the graph — propose, apply, verify by
+re-running the fleet, and remember in the ledger:
+
+```mermaid
+flowchart LR
+    A["fleet finding"] --> B["propose: exact rule only (RV011 · RV202 · RV204)"]
+    B --> C["apply"]
+    C --> D{"verify: re-run the fleet"}
+    D -->|"anchor gone, nothing new ✓"| E["keep the patch"]
+    D -->|"anything else ✗"| F["revert · quarantine with evidence"]
+    E --> L[("ledger: dead ends never retried")]
+    F --> L
+    L --> Q["refresh the queue from reality"]
+    Q --> A
+```
+
 **Two engines, one loop.** The orchestrator is TypeScript (agent graph
 concurrency, all languages); the **Python engine** (`py/`) is a faithful
 port that needs no Node runtime at all — discovery, pytest/ruff/go runs,
@@ -231,6 +295,10 @@ install end-to-end without writing a byte.
 | `--json` | Machine-readable final report on stdout — stdout stays clean, progress goes to stderr. |
 | `--audit-log <path>` | Append one NDJSON line per repair attempt plus a run summary (fingerprint, outcome, cost). No service needed. |
 | `--trace <id>` | Audit a finished run: read its Langfuse trace and print the per-finding cost table (needs `LANGFUSE_*` keys). |
+| `--review` | Run the CodeGuardian review fleet (security, bug patterns, deps, perf, best-practices, bandit, radon, semantic) over the source — writes nothing; exits 1 when blocker/major findings exist. |
+| `--review --fix` | The loop consumes the fleet: mechanically-fixable review findings (RV011 secrets, RV202 bare excepts, RV204 truthiness, plus the loop's engine codes) are patched and verified by re-running the fleet; the rest quarantine in the ledger. `--review --fix --dry` surveys patchability, writes nothing. |
+| `--review-html <path>` | With `--review`: also write a self-contained HTML report. |
+| `--review-max <n>` | With `--review`: cap the semantic reviewer at n files (default 20). |
 
 Exit code `0` when nothing actionable remains, `1` while defects do — so the
 loop gates a pipeline (`--quarantined-ok` relaxes it). `--json` is what the
