@@ -41,7 +41,7 @@ def inspect(source_root: str):
     except RuntimeError:
         pass  # a repo with no commits yet has no HEAD to name
 
-    return {"isRepo": True, "clean": len(dirty) == 0, "branch": branch, "dirty": dirty}
+    return {"isRepo": True, "clean": not dirty, "branch": branch, "dirty": dirty}
 
 
 def use_branch(source_root: str, name: str) -> None:

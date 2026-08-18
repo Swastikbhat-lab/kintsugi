@@ -115,6 +115,6 @@ def run_check(defn, cwd: str, timeout_ms: int | None = None):
         "findings": findings,
         "exitCode": code,
         "durationMs": duration_ms,
-        "crashed": killed or (not empty_suite and code != 0 and len(parsed) == 0),
+        "crashed": killed or (not empty_suite and code != 0 and not parsed),
         "output": output,
     }
