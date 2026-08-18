@@ -200,6 +200,29 @@ def test_security_ignores_all_rule_examples_in_comments(tmp_path):
     assert {"RV012", "RV014", "RV016"} <= by_code, by_code
 
 
+def test_security_flags_stripe_and_github_fine_grained_keys(tmp_path):
+    """The newer secret families are covered too: Stripe `sk_live_` keys
+    and GitHub fine-grained PATs (`github_pat_`) fire RV011 on the line
+    and RV020 in string content — the classic prefix list didn't reach
+    the underscore forms."""
+    root = make_repo(tmp_path, {
+        "pay.py": (
+            'API_KEY = "sk_' 'live_51H3XyJk9zTpQwErYuIoPaSdFgHjKlZx2vB4nM6"\n'
+            'TOKEN = "github_pat_' '11ABCDEFG0abcdefghijklmnopqrstuvwxyz2345678901_XXXX"\n'
+        ),
+    })
+    # Both lines fire the vendor-prefix rule (plus the credential-like
+    # rule — the established multi-fire), proving the new prefixes reached
+    # the prefix list.
+    vendor = [f for f in scan_security(root)
+              if f["code"] == "RV011" and "vendor" in f["summary"]]
+    assert len(vendor) == 2, [f["summary"] for f in vendor]
+    strings = scan_string_literals(root)
+    by_loc = {(f["file"].replace("\\", "/").rsplit("/", 1)[-1], f["line"]) for f in strings}
+    assert ("pay.py", 1) in by_loc  # sk_live_ in a string literal
+    assert ("pay.py", 2) in by_loc  # github_pat_ in a string literal
+
+
 def test_string_literals_flag_secrets_in_docstrings_and_strings(tmp_path):
     """RV020: a secret-shaped value inside a string literal or docstring
     is a committed secret-shaped thing — the class the RV011 comment-skip
@@ -245,11 +268,45 @@ def test_bug_patterns_file_handle(tmp_path):
     root = make_repo(tmp_path, {
         "fh.py": "f = open('data.txt')\nread = f.read()\n",
         "ok.py": "with open('data.txt') as fh:\n    data = fh.read()\n",
+        "managed.py": (
+            "class Log:\n"
+            "    def __init__(self, path):\n"
+            "        self._fh = open(path, 'a')\n"
+            "    def close(self):\n"
+            "        self._fh.close()\n"
+        ),
     })
     findings = scan_bug_patterns(root)
     rv206 = [f for f in findings if f["code"] == "RV206"]
+    # The leak flags; the with-managed and explicitly-closed handles do not
+    # (RV206 is about forgotten handles, not style).
     assert len(rv206) == 1
     assert rv206[0]["file"].endswith("fh.py")
+
+
+def test_bug_patterns_ignore_rule_examples_in_comments(tmp_path):
+    """The bug-pattern line rules are comment-aware like the security
+    scanner: a heuristic example in a full-line comment is documentation,
+    not code, so RV204/RV205/RV206 (and RV201 in JS) never fire on it."""
+    root = make_repo(tmp_path, {
+        "notes.py": (
+            "# if x == True: — explicit comparison example\n"
+            "# for i in range(len(items)): — range example\n"
+            "# f = open('data.txt') — file handle example\n"
+        ),
+        "notes.js": "// if (x = y) { — assignment-in-condition example\n",
+        "real.py": (
+            "def f(ok, items):\n"
+            "    if ok == True:\n"
+            "        return range(len(items))\n"
+            "    return open('data.txt')\n"
+        ),
+    })
+    findings = scan_bug_patterns(root)
+    notes = [f for f in findings if "notes" in f["file"]]
+    assert notes == [], f"comments are documentation, not findings: {notes}"
+    by_code = {f["code"] for f in findings}
+    assert {"RV204", "RV205", "RV206"} <= by_code, by_code
 
 
 # ------------------------------------------------------------- dependency agent
@@ -670,5 +727,26 @@ def test_fleet_self_review_security_rules_clean_outside_tests():
     ]
     assert not outside, (
         "security self-reference in engine code: "
+        + "; ".join(f"{f['file']}:{f['line']} {f['summary']}" for f in outside)
+    )
+
+
+def test_fleet_self_review_bug_patterns_clean_outside_tests():
+    """Dogfood regression: the line-level bug-pattern rules (RV204
+    truthiness, RV205 range-over-index, RV206 file handles) must not flag
+    their own rule strings, docstrings, or comment examples — the same
+    self-reference class the security scanner was cleaned of. Every finding
+    of these codes outside test/fixture/demo trees is a regression.
+    (RV201 is gated at zero everywhere in the phantom-class test; the
+    AST-based RV202/RV203/RV208 can't fire on comments or strings.)"""
+    root = Path(__file__).resolve().parents[2]  # py/tests/ -> repo root
+    findings = run_review(str(root)).get("findings", [])
+    outside = [
+        f for f in findings if f["code"] in ("RV204", "RV205", "RV206")
+        and not re.search(r"(^|/)(tests?|fixture|demo)(/|$)",
+                          f["file"].replace("\\", "/"))
+    ]
+    assert not outside, (
+        "bug-pattern self-reference in engine code: "
         + "; ".join(f"{f['file']}:{f['line']} {f['summary']}" for f in outside)
     )

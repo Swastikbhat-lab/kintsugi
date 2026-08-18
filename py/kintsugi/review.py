@@ -141,7 +141,7 @@ _SECURITY_RULES = [
     # Hardcoded secrets — a credential-ish name whose value looks like a
     # secret (a vendor prefix, or a long mixed-case/digit/punct run with no
     # spaces, the same shape lint_best's T105 already keys on).
-    (re.compile(r"\b[\"']?(?:api[_-]?key|secret|password|passwd|token|credential|auth)[\"']?\s*[:=]\s*[\"'][\"']?(?:sk-[A-Za-z0-9]|AKIA[A-Z0-9]{16}|ghp_[A-Za-z0-9]|xox[bap]-[A-Za-z0-9]|-----BEGIN)", re.IGNORECASE),
+    (re.compile(r"\b[\"']?(?:api[_-]?key|secret|password|passwd|token|credential|auth)[\"']?\s*[:=]\s*[\"'][\"']?(?:sk-[A-Za-z0-9]|sk_(?:live|test)_[A-Za-z0-9]|AKIA[A-Z0-9]{16}|ghp_[A-Za-z0-9]|github_pat_[A-Za-z0-9_]|xox[bap]-[A-Za-z0-9]|-----BEGIN)", re.IGNORECASE),
      "RV011", "blocker", "hardcoded secret with vendor credential prefix"),
     (re.compile(r"\b[\"']?(?:api[_-]?key|secret|password|passwd|token|credential|auth)[\"']?\s*[:=]\s*[\"'][A-Za-z0-9!@#$%^&*_\-+]{16,}[\"']", re.IGNORECASE),
      "RV011", "blocker", "hardcoded credential-like value"),
@@ -223,8 +223,10 @@ def scan_security(source_root: str):
 # `sk-[A-Za-z0-9]` with a bracket class, and `[` is not a character.
 _STRING_SECRET_RULES = [
     (re.compile(r"\bsk-[A-Za-z0-9-]{5,}"), "API key (sk- prefix)"),
+    (re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{16,}"), "Stripe API key"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}"), "AWS access key ID"),
     (re.compile(r"\bghp_[A-Za-z0-9]{20,}"), "GitHub personal access token"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "GitHub fine-grained PAT"),
     (re.compile(r"\bxox[bap]-[A-Za-z0-9-]{10,}"), "Slack token"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"), "Google API key"),
     (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"),
@@ -343,8 +345,8 @@ _RV201_COND = re.compile(
     r"|while\s*\([^()]*(?<![=!<>])=(?!=)"
 )
 _RV204_BOOL = re.compile(
-    r"(?:==|!=)\s*(?:True|False)\b"       # x == True / x != False
-    r"|len\s*\([^)]*\)\s*==\s*0"          # len(x) == 0 → if not x
+    r"(?:==|!=)\s*(?:True|False)\b"       # explicit true/false comparison
+    r"|len\s*\([^)]*\)\s*==\s*0"          # emptiness check → truthiness
 )
 _RV205_RANGE = re.compile(r"range\s*\(\s*len\s*\(")
 _RV206_OPEN = re.compile(r"\bopen\(")
@@ -400,12 +402,19 @@ def _ast_scan(path: str, text: str) -> list:
 
 def _line_scan(path: str, rel: str, text: str) -> list:
     """Line-level bug patterns that are unambiguous regardless of language:
-    an explicit boolean comparison, range(len(...)), or an if-test
-    assignment in a JS-style parenthesized condition."""
+    an explicit boolean comparison, an index-derived range, or an if-test
+    assignment in a JS-style parenthesized condition. Comments are
+    documentation, not code — a heuristic example never fires."""
     out = []
     lines = text.split("\n")
     has_with_open = any(_RV206_WITH.search(l) for l in lines)
+    # A file that closes the handles it opens manages them (a logger, a
+    # long-lived writer) — RV206 is about leaks, not style, so the presence
+    # of a close call means the handle is not forgotten.
+    has_close = ".close(" in text
     for i, line in enumerate(lines, 1):
+        if _is_comment_line(line, rel):
+            continue
         if rel.endswith(".py"):
             m204 = _RV204_BOOL.search(line)
             if m204:
@@ -419,7 +428,7 @@ def _line_scan(path: str, rel: str, text: str) -> list:
                     path, i, snippet=line, agent="bugs"))
             if _RV205_RANGE.search(line):
                 out.append(_finding("review:bugs", "RV205", "minor",
-                                    "range(len(x)) (use enumerate)",
+                                    "range over an index (use enumerate)",
                                     path, i, snippet=line, agent="bugs"))
         else:
             if _RV201_COND.search(line):
@@ -429,7 +438,8 @@ def _line_scan(path: str, rel: str, text: str) -> list:
         # File handle without a context manager — file-level heuristic: the
         # file opens via assignment somewhere, and `with open(` never
         # appears anywhere in the file.
-        if rel.endswith(".py") and not has_with_open and _RV206_OPEN.search(line):
+        if (rel.endswith(".py") and not has_with_open and not has_close
+                and _RV206_OPEN.search(line)):
             out.append(_finding("review:bugs", "RV206", "minor",
                                 "file opened without a context manager (use with)",
                                 path, i, snippet=line, agent="bugs"))
@@ -704,7 +714,8 @@ def _verify_against_fleet(source_root: str, baseline_fps: set, target: dict):
     patch only if the target finding is gone and nothing new appeared.
 
     Cleared is checked by (file, line, code), not fingerprint alone: two
-    identical defects in one file (two bare excepts, two `== True`) share a
+    identical defects in one file (two bare excepts, two explicit
+    comparisons) share a
     fingerprint by design (fingerprints normalise numbers), so fixing one
     must not look "not cleared" because its identical twin still stands —
     nor may it count the twin as collateral. Each defect is verified by its

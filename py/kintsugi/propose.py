@@ -469,17 +469,18 @@ def _not_repl(m: re.Match, guards, token: str, line: str):
 
 
 def comparison_style_patches(finding: dict, source_root: str, code: str):
-    """The pyflakes/ruff comparison family. E711 (`x == None`) and E712
-    (`x == True`) want identity — `is`/`is not` — not equality; E713
-    (`not x in y`) wants the direct `not in`; E714 (`not x is y`) wants
-    `is not`. Each rewrite is anchored on the reported line and preserves
-    the rest of it verbatim, and every occurrence on the line is rewritten
-    together — ruff reports `x == None and y == None` as *one* finding, so
-    a partial rewrite would leave the same fingerprint behind and the verify
-    gate would correctly call it ineffective. E712's `is True` rewrite
-    changes semantics for non-bool operands (`1 == True` is True, `1 is
-    True` is not) — it is exactly the form the linter's own message
-    recommends, and the verify gate's checks are the backstop."""
+    """The pyflakes/ruff comparison family. E711 (comparing to None) and
+    E712 (comparing to True or False) want identity — `is`/`is not` — not
+    equality; E713 (`not x in y`) wants the direct `not in`; E714
+    (`not x is y`) wants `is not`. Each rewrite is anchored on the reported
+    line and preserves the rest of it verbatim, and every occurrence on the
+    line is rewritten together — ruff reports a double None comparison as
+    *one* finding, so a partial rewrite would leave the same fingerprint
+    behind and the verify gate would correctly call it ineffective. E712's
+    identity rewrite changes semantics for non-bool operands (numeric
+    equality holds where identity does not) — it is exactly the form the
+    linter's own message recommends, and the verify gate's checks are the
+    backstop."""
     file = finding.get("file")
     line = finding.get("line")
     if not file or not line:
@@ -1016,10 +1017,11 @@ def bare_except_patches(finding: dict, source_root: str):
 
 def truthiness_compare_patches(finding: dict, source_root: str):
     """RV204 — explicit boolean comparisons rewritten to truthiness, from
-    the AST so the edit is exact: `x == True` → `x`, `x != False` → `x`,
-    `x == False` / `x != True` → `not x`, `len(x) == 0` → `not x`. Each
-    rewrite is an identity (same truth value for every input), so it cannot
-    change behavior; the fleet re-run is the gate.
+    the AST so the edit is exact: a true comparison collapses to its
+    operand, a negated comparison becomes `not` of the operand, and an
+    emptiness check becomes truthiness. Each rewrite is an identity (same
+    truth value for every input), so it cannot change behavior; the fleet
+    re-run is the gate.
 
     Chained comparisons and multi-line operands are left alone — a rule that
     guesses at spans is worse than none.
