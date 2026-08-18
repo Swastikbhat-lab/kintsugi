@@ -13,8 +13,8 @@ be driven by hand; the engine runs the same graph in-process via
 `python -m kintsugi --review`.
 
 ```
-scan_security   scan_bug_patterns   scan_deps   engine scanners    semantic
-  (RV0xx)          (RV2xx)            (RV3xx)   (P/T/B/CC)       (RV4xx, model)
+scan_security   scan_strings   scan_bug_patterns   scan_deps   engine scanners    semantic
+  (RV01x)        (RV020)         (RV2xx)             (RV3xx)   (P/T/B/CC)       (RV4xx, model)
         └───────────────┬─────────────────────────────┘
                     merge + dedupe                      ← plain code, no model
                     suppression (generated · test-style · domain complexity)
@@ -26,7 +26,24 @@ scan_security   scan_bug_patterns   scan_deps   engine scanners    semantic
                     gate: exit 1 when blocker/major remain
 ```
 
-The five rule reviewers are independent and start immediately. The merge
+The security family (RV010–RV020) is the fleet's most-watched slice —
+all line or string scans, no model:
+
+| code | severity | what it flags |
+|---|---|---|
+| RV010 | blocker | SQL query built with string interpolation |
+| RV011 | blocker | hardcoded secret on a code line: a vendor prefix (`sk-`, Stripe `sk_live_`/`sk_test_`, `AKIA`, `ghp_`, `github_pat_`, `xox`, `-----BEGIN`) or a long credential-like value |
+| RV012 | major | subprocess with a shell / `shell=True` (command injection) |
+| RV013 | major | eval/exec of dynamically built code |
+| RV014 | major | plaintext http/ftp/telnet URL |
+| RV015 | major | CORS wildcard origin |
+| RV016 | major | DOM XSS sink (unescaped HTML write) |
+| RV017 | major | weak or non-cryptographic hash/PRNG for security use |
+| RV018 | minor | cookie set without HttpOnly/Secure flags |
+| RV019 | minor | HTTP request without a timeout |
+| RV020 | blocker | the same secret families inside string literals and docstrings — the class RV011's comment-skip deliberately leaves for a content scan |
+
+The six rule reviewers are independent and start immediately. The merge
 is the fan-in: it waits only for the slowest reviewer, dedupes by
 (file, line, code), and orders the queue worst-first on the same four
 dimensions the loop's diagnose phase uses — so a fleet verdict and a loop
@@ -97,7 +114,7 @@ claim, stated in the output.
 
 ## What the concurrency buys
 
-The five rule reviewers are regex/AST passes over the file set —
+The six rule reviewers are regex/AST passes over the file set —
 milliseconds — so their fan-in costs nothing. The only expensive node is
 the semantic reviewer: one model call per file, capped at 20 by default
 (`--review-max` to raise it), and its usage is reported with real token
@@ -113,3 +130,22 @@ runs the breadth pass and gates on it; `--review --fix` runs both: breadth
 finds, depth heals, the fleet is the verify gate, and the ledger is the
 shared memory that makes repetition safe — a dead end is tried once, then
 quarantined for a human with its evidence attached.
+
+## The fleet's own healing floor
+
+The fleet reviews its own repo, and the dogfood gates in
+`py/tests/test_review.py` assert that the self-review stays clean: RV201
+and the RV013 phantom shapes stay at zero; RV011/RV020 fire nowhere
+outside planted test fixtures; the security rules fire nowhere outside
+test trees except a small allowlist — the patterns the engine itself is
+built on; and RV204/RV205/RV206 stay at zero outside test trees:
+
+| file | code | why it is allowed |
+|---|---|---|
+| `checks.py`, `config.py` | RV012 | the engine genuinely shells out to configured check commands |
+| `fingerprint.py`, `ledger.py` | RV017 | `sha1` for non-crypto fingerprinting, not security |
+
+Any other finding in a self-review is a regression this repo fails on —
+the gates are mutation-tested, so a rule that starts matching its own
+definition (or a docstring that slips a literal example back in) turns red
+in CI.
