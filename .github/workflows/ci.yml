@@ -49,6 +49,8 @@ jobs:
         run: |
           npm ci
           cd fixture && npm ci
+      - name: Build the engine (the bot resolves kintsugi-heal/dist/cli.js, and dist/ is not committed)
+        run: npm run build
       - name: Install the bot
         run: cd bot && npm ci
       - name: Bot tests
