@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarise, reportJson } from '../src/report.js';
+import { summarise, reportJson, summaryLines } from '../src/report.js';
+import { hasTestRunner } from '../src/checks.js';
 import type { Finding, Patch, RunConfig, RunState } from '../src/types.js';
 
 const config: RunConfig = {
@@ -81,6 +82,46 @@ test('live runs derive repair status from the attempt ledger', () => {
     { fingerprint: 'f2', patch: { ...patch, id: 'none' }, outcome: 'unverifiable', at: 't', collateral: [] },
   ]), []);
   assert.equal(none.findings[0].repair, 'none');
+});
+
+test('hasTestRunner: a suite with a test check is not a no-tests repo', () => {
+  assert.equal(hasTestRunner([
+    { name: 'test', command: 'npm test', parser: 'tap' },
+  ]), true);
+  assert.equal(hasTestRunner([
+    { name: 'typecheck', command: 'npm run typecheck', parser: 'tsc' },
+  ]), false);
+  // A custom-named check that runs a test runner counts too.
+  assert.equal(hasTestRunner([
+    { name: 'suite', command: 'tsx --test test/*.test.ts', parser: 'tap' },
+  ]), true);
+});
+
+test('a suite with no test runner is flagged noTests in the report and summary', () => {
+  const finding: Finding = {
+    fingerprint: 'f4', check: 'typecheck', severity: 'major', summary: 'x',
+    file: '/repo/src/a.ts', code: 'TS2307', evidence: {},
+  };
+  const s = summarise(state([finding]), []);
+  assert.equal(s.noTests, true);
+  const json = reportJson(s, '/repo');
+  assert.equal(json.noTests, true);
+  assert.ok(summaryLines(s, '/repo').some((l) => l.includes('no test runner')));
+});
+
+test('a suite with a test runner is not flagged noTests', () => {
+  const finding: Finding = {
+    fingerprint: 'f5', check: 'test', severity: 'blocker', summary: 'boom',
+    evidence: {},
+  };
+  const withTests: RunConfig = {
+    ...config,
+    checks: [{ name: 'test', command: 'npm test', parser: 'tap' }],
+  };
+  const st = { ...state([finding]), config: withTests };
+  const s = summarise(st, []);
+  assert.equal(s.noTests, false);
+  assert.equal(reportJson(s, '/repo').noTests, false);
 });
 
 test('reportJson carries per-finding detail with repo-relative paths', () => {

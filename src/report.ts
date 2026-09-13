@@ -1,4 +1,5 @@
 import type { Attempt, Finding, RunState } from './types.js';
+import { hasTestRunner } from './checks.js';
 import { relative, resolve } from 'node:path';
 
 /** How a remaining finding fared: was there a repair, and did it ship? */
@@ -32,6 +33,13 @@ export interface Summary {
   actionableRemaining: number;
   /** Everything still wrong after the run, with its repair status. */
   findings: Array<Finding & { repair: FindingRepairStatus }>;
+  /**
+   * The suite has no test runner — the verify gate could only prove
+   * typecheck/lint, not behavior. Machine consumers (CI, the GitHub
+   * Action) must know the proof is reduced-strength, so "clean" is
+   * never misread as "tests pass".
+   */
+  noTests: boolean;
 }
 
 export function summarise(state: RunState, actionableRemaining: Finding[]): Summary {
@@ -64,6 +72,7 @@ export function summarise(state: RunState, actionableRemaining: Finding[]): Summ
     quarantined,
     findingsRemaining: state.findings.length,
     actionableRemaining: actionableRemaining.length,
+    noTests: !hasTestRunner(state.config.checks),
     findings: state.findings.map((f) => {
       // The dry survey's vocabulary differs from the report's: it says
       // `patchable`, the report says `proposed` (nothing was applied).
@@ -85,6 +94,9 @@ export function summaryLines(s: Summary, sourceRoot: string): string[] {
   lines.push(`${s.committed.length} committed · ${s.reverted.length} reverted · ` +
     `${s.escalated.length} escalated · ${s.rejected.length} rejected · ${s.quarantined.length} quarantined`);
   lines.push(`${s.actionableRemaining} actionable finding(s) remaining`);
+  if (s.noTests) {
+    lines.push('⚠ no test runner in the suite — verify gate proved typecheck/lint only, not behavior');
+  }
 
   for (const a of s.committed) {
     lines.push(`✓ ${a.patch.rationale}${a.patch.file ? `  (${rel(a.patch.file)})` : ''}`);
@@ -120,6 +132,7 @@ export function reportJson(s: Summary, sourceRoot: string) {
     findings: s.findings.map(finding),
     findingsRemaining: s.findingsRemaining,
     actionableRemaining: s.actionableRemaining,
+    noTests: s.noTests,
   };
 }
 

@@ -10,6 +10,8 @@
 
 import os
 
+from .checks import has_test_runner
+
 
 def summarise(state: dict, actionable_remaining):
     attempts = state["attempts"]
@@ -56,6 +58,12 @@ def summarise(state: dict, actionable_remaining):
         "findings": findings,
         "findingsRemaining": len(state["findings"]),
         "actionableRemaining": len(actionable_remaining),
+        # The suite has no test runner — the verify gate could only prove
+        # typecheck/lint, not behavior. Same key and semantics as the
+        # TypeScript engine (the parity test asserts the reports are
+        # byte-identical), so machine consumers cannot misread "clean"
+        # as "tests pass".
+        "noTests": not has_test_runner(state["config"]["checks"]),
     }
 
 
@@ -71,6 +79,8 @@ def summary_lines(s: dict, source_root: str):
         f"{len(s['quarantined'])} quarantined",
         f"{s['actionableRemaining']} actionable finding(s) remaining",
     ]
+    if s.get("noTests"):
+        lines.append("⚠ no test runner in the suite — verify gate proved typecheck/lint only, not behavior")
 
     for a in s["committed"]:
         file = a["patch"]["file"]
@@ -123,6 +133,7 @@ def report_json(s: dict, source_root: str):
         "findings": [_finding_json(f, source_root) for f in s["findings"]],
         "findingsRemaining": s["findingsRemaining"],
         "actionableRemaining": s["actionableRemaining"],
+        "noTests": s["noTests"],
     }
 
 

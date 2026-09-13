@@ -29,6 +29,27 @@ def _strip_ansi(s: str) -> str:
     return _ANSI_RE.sub("", s)
 
 
+# Does the suite contain a check that actually runs the repo's tests?
+# The verify gate's strength depends on the answer: a suite of only
+# typecheck/lint checks can prove "no static errors", not "the behavior
+# is right". When there is no test runner, the loop says so instead of
+# claiming full proof — the certification and the report both qualify
+# what "clean" means.
+_TEST_RUNNER_RE = re.compile(
+    r"\b(npm test|npm run test|pytest|go test|cargo test|vitest|jest|mocha|node --test|tsx --test|deno test)\b",
+    re.IGNORECASE,
+)
+
+
+def has_test_runner(checks) -> bool:
+    return any(
+        c.get("name") == "test"
+        or c.get("name", "").endswith(":test")
+        or bool(_TEST_RUNNER_RE.search(c.get("command", "")))
+        for c in checks
+    )
+
+
 def _parse(defn, output: str, cwd: str):
     parser = defn.get("parser")
     if parser == "strict":

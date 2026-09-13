@@ -3,6 +3,24 @@ import type { CheckDef, CheckResult } from './types.js';
 import { parseTsc, parseTap, parseLines, parseSpec, parseStrict, parseRust, parseRadon } from './parsers.js';
 
 /**
+ * Does the suite contain a check that actually runs the repo's tests?
+ *
+ * The verify gate's strength depends on the answer: a suite of only
+ * typecheck/lint checks can prove "no static errors", not "the behavior
+ * is right". When there is no test runner, the loop says so instead of
+ * claiming full proof — the certification and the report both qualify
+ * what "clean" means.
+ */
+const TEST_RUNNER_RE =
+  /\b(npm test|npm run test|pytest|go test|cargo test|vitest|jest|mocha|node --test|tsx --test|deno test)\b/i;
+
+export function hasTestRunner(checks: CheckDef[]): boolean {
+  return checks.some(
+    (c) => c.name === 'test' || c.name.endsWith(':test') || TEST_RUNNER_RE.test(c.command),
+  );
+}
+
+/**
  * ANSI CSI color sequences — CI hosts force tool color (`CARGO_TERM_COLOR=
  * always` is set by rustup actions, and many check scripts default to color
  * when a terminal is detected). A colored diagnostic has escape codes before

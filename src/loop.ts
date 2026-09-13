@@ -7,7 +7,7 @@ import type {
 import { Ledger, ledgerPathFor } from './ledger.js';
 import { proposePatches } from './propose.js';
 import { ToolRunner } from './tools.js';
-import { runCheck } from './checks.js';
+import { runCheck, hasTestRunner } from './checks.js';
 import { verifyPatch } from './verify.js';
 import { buildImportGraph, scopeOf } from './imports.js';
 import { byRisk, suppressFindings } from './risk.js';
@@ -735,7 +735,16 @@ export class Loop {
       const crashed = runs.filter((r) => r.crashed).map((r) => r.check);
       this.say('settle', `Checker: re-ran ${checks.length} check(s) over the complete result`);
       if (kept.length === 0 && crashed.length === 0) {
-        this.say('settle', 'Checker: tree certified clean — every check passes on the final state.');
+        // The gate's strength is the suite's: a repo with no test runner
+        // gets typecheck/lint-only proof, and saying so is the whole point
+        // of the no-tests escalation — "clean" must never be read as
+        // "behavior proven" when no test ever ran.
+        if (hasTestRunner(checks)) {
+          this.say('settle', 'Checker: tree certified clean — every check passes on the final state.');
+        } else {
+          this.say('settle', 'Checker: tree certified clean — but the suite has no test runner, so this is '
+            + 'typecheck/lint-only proof, not behavior proof.');
+        }
       } else {
         if (kept.length) {
           this.say('settle', `Checker: ${kept.length} finding(s) remain — ` +
