@@ -145,6 +145,9 @@ DASHBOARD = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kintsugi · observability</title>
+<script>
+try{var t=localStorage.getItem('kintsugi-theme');if(t!=='dark'&&t!=='light'){t=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','light');}
+</script>
 <style>
 :root{
   --bg:#f5f6f8; --panel:#ffffff; --panel-2:#fafbfc;
@@ -162,7 +165,58 @@ DASHBOARD = r"""<!doctype html>
   --shadow-sm:0 1px 2px rgba(16,24,40,.04);
   --shadow-md:0 1px 2px rgba(16,24,40,.05),0 4px 14px -3px rgba(16,24,40,.07);
   --shadow-lg:0 2px 4px rgba(16,24,40,.05),0 14px 28px -10px rgba(16,24,40,.14);
+  color-scheme:light;
 }
+[data-theme="dark"]{
+  --bg:#0b111f; --panel:#131b2c; --panel-2:#0f1726;
+  --border:#25304a; --border-soft:#1c2438;
+  --text:#e7ecf5; --muted:#a3adc2; --faint:#66738f;
+  --gold:#e8a33d; --gold-bright:#fbbf24; --gold-soft:#3b2b14;
+  --green:#3ecf8e; --green-bg:#0f2a1e;
+  --red:#f87171; --red-bg:#341619;
+  --violet:#a78bfa; --violet-bg:#251b3f;
+  --blue:#7aa2f7; --blue-bg:#14263f;
+  --amber:#f0a34a; --amber-bg:#33250f;
+  --cyan:#22d3ee; --cyan-bg:#0e2a33;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.35);
+  --shadow-md:0 1px 2px rgba(0,0,0,.3),0 4px 14px -3px rgba(0,0,0,.5);
+  --shadow-lg:0 2px 4px rgba(0,0,0,.3),0 14px 28px -10px rgba(0,0,0,.55);
+  color-scheme:dark;
+}
+[data-theme="dark"] body::before{opacity:.45}
+[data-theme="dark"] .topbar{background:rgba(13,19,32,.82)}
+[data-theme="dark"] .sidebar{background:rgba(13,19,32,.66)}
+[data-theme="dark"] .btn:hover{border-color:#3a4560}
+[data-theme="dark"] .logo-name span,[data-theme="dark"] .run-count{color:#f0b04c}
+[data-theme="dark"] .crumb b,[data-theme="dark"] .main-head .tid::before,
+[data-theme="dark"] .cost-num,[data-theme="dark"] .stat .s-value.gold{color:#e8a33d}
+[data-theme="dark"] .fp{color:#7aa2f7}
+[data-theme="dark"] .dot{background:#33405a}
+[data-theme="dark"] .run-item:hover{background:var(--panel)}
+[data-theme="dark"] .run-item.active{background:var(--panel);border-color:#4a3a20}
+[data-theme="dark"] .tl-check{background:var(--panel)}
+[data-theme="dark"] .tl-card:hover{background:var(--panel)}
+[data-theme="dark"] .tl-card.open{background:var(--panel);border-color:#4a3a20}
+[data-theme="dark"] .tl-item .tl-dot{border-color:var(--panel)}
+[data-theme="dark"] .tl-item .tl-line{background:linear-gradient(180deg,#25304a,#1c2438)}
+[data-theme="dark"] .tl-body pre{background:#0c1322;color:#c6d0e0;border-color:var(--border-soft)}
+[data-theme="dark"] .usage-pill{color:#f5c064;border-color:#4a3a20}
+[data-theme="dark"] .cost-pill{border-color:#4a3a20}
+[data-theme="dark"] .kv span{background:var(--panel)}
+[data-theme="dark"] tbody tr:hover{background:var(--panel-2)}
+[data-theme="dark"] .search input{background:var(--panel-2)}
+[data-theme="dark"] .search input:focus{background:var(--panel);border-color:#4a5b84;box-shadow:0 0 0 3.5px rgba(96,165,250,.14)}
+[data-theme="dark"] .ratio .bar,[data-theme="dark"] .stat .s-bar{background:#1b2436}
+[data-theme="dark"] .empty code{background:var(--panel-2)}
+[data-theme="dark"] ::-webkit-scrollbar-thumb{background:#2a3348}
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover{background:#3d4a66}
+[data-theme="dark"] .b-TRACE,[data-theme="dark"] .bg-model{border-color:#2b3d63}
+[data-theme="dark"] .b-SPAN,[data-theme="dark"] .bg-committed{border-color:#1e4635}
+[data-theme="dark"] .b-GENERATION,[data-theme="dark"] .bg-ineffective{border-color:#4a3a20}
+[data-theme="dark"] .b-EVENT{border-color:#1e4854}
+[data-theme="dark"] .bg-reverted,[data-theme="dark"] .bg-regressed{border-color:#5c2b2f}
+[data-theme="dark"] .bg-quarantined,[data-theme="dark"] .bg-escalated{border-color:#3c2e63}
+[data-theme="dark"] .bg-rules{background:#1a2334;color:#9aa5bd;border-color:#2a344d}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{
@@ -217,6 +271,8 @@ body::before{
 .btn:hover{border-color:#cdd3dd;box-shadow:var(--shadow-md);transform:translateY(-1px)}
 .btn:active{transform:translateY(0);box-shadow:var(--shadow-sm)}
 .btn:focus-visible{outline:2px solid rgba(37,99,235,.5);outline-offset:2px}
+.btn.theme-toggle{min-width:34px;justify-content:center;padding:7px 0}
+.btn.theme-toggle svg{display:block}
 .btn.primary{
   background:linear-gradient(135deg,#fbbf24,#d97706);color:#431407;border-color:rgba(217,119,6,.35);
   box-shadow:0 2px 8px -2px rgba(217,119,6,.45);
@@ -425,6 +481,7 @@ tbody tr:hover{background:#f8f9fb}
     <div class="topbar-sub">observability · ledger-joined traces</div>
     <div class="spacer"></div>
     <div class="live"><span class="pulse"></span>local · mock langfuse</div>
+    <button class="btn theme-toggle" id="themeBtn" title="Toggle light/dark theme"></button>
     <button class="btn primary" id="refreshBtn">⟳ &nbsp;Refresh</button>
   </div>
 
@@ -443,6 +500,28 @@ const TRACE_ID = '';
 const PRICE = { in: 5 / 1e6, out: 25 / 1e6 };
 const $ = (s, el) => (el || document).querySelector(s);
 const esc = (s) => { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
+/* ---------- theme ---------- */
+const THEME_KEY = 'kintsugi-theme';
+const ICON_SUN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8"/></svg>';
+const ICON_MOON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+function applyTheme(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  const btn = $('#themeBtn');
+  if (btn) btn.innerHTML = t === 'dark' ? ICON_SUN : ICON_MOON;
+  localStorage.setItem(THEME_KEY, t);
+}
+function initTheme() {
+  let t = localStorage.getItem(THEME_KEY);
+  if (t !== 'dark' && t !== 'light') {
+    t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
+  applyTheme(t);
+}
+$('#themeBtn').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  applyTheme(cur === 'dark' ? 'light' : 'dark');
+});
+initTheme();
 const fmtCost = (c) => '$' + (c >= 1 ? c.toFixed(2) : c >= 0.001 ? c.toFixed(4) : c.toFixed(6));
 const costOf = (u) => ((u && u.input) || 0) * PRICE.in + ((u && u.output) || 0) * PRICE.out;
 const tsOf = (o) => new Date(o.startTime || 0).getTime();
