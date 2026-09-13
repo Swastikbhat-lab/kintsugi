@@ -63,3 +63,9 @@ These properties are intentional and are not vulnerabilities:
 - **No telemetry by default.** The loop writes only its local ledger and
   report files; external observability (Langfuse, audit log) is opt-in and
   requires keys you configure.
+- **Secrets are scanned in CI.** Every push and pull request runs gitleaks
+  with `--redact`, so a committed key fails the build before it reaches the
+  remote. The repo's `.gitleaks.toml` adds an Anthropic-key rule (the
+  secret class gitleaks' defaults miss) and allows the deliberately
+  planted credentials in the test and demo trees — RV011 fixtures are fake
+  by design and must never fail the scan.

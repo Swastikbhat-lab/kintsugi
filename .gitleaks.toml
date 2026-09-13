@@ -1,0 +1,32 @@
+# Gitleaks configuration for Kintsugi.
+#
+# Default rules, plus one custom rule for Anthropic keys (sk-ant-...) —
+# the secret class this Claude-tooling repo is most likely to leak, which
+# gitleaks' default set does not cover — and an allowlist for the planted
+# credentials in the test suite. Kintsugi's own tests deliberately ship
+# fake keys (RV011 fixtures, harvest tests, demo configs) to exercise the
+# secret detector; those are test data by design and must never fail the
+# build. Everything else is scanned.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "anthropic-api-key"
+description = "Anthropic API key (sk-ant-...)"
+regex = '''sk-ant-api03-[A-Za-z0-9_-]{20,}'''
+entropy = 3.0
+secretGroup = 0
+
+# Planted credentials live only in the test/demo trees. Real code is
+# scanned everywhere else.
+[allowlist]
+description = "Test fixtures and demos deliberately contain fake credentials"
+paths = [
+  '''(^|/)py/tests/''',
+  '''(^|/)test/''',
+  '''(^|/)fixture/''',
+  '''(^|/)bot/test/''',
+  '''(^|/)demo/''',
+  '''^bot/\.env\.example$''',
+]
