@@ -4,6 +4,7 @@ import { watch as fsWatch } from 'node:fs';
 import { auditTrace, createAuditClient, printAudit } from './audit.js';
 import { Loop } from './loop.js';
 import { loadConfig } from './config.js';
+import { loadDotEnv } from './env.js';
 import { createProvider } from './provider.js';
 import { summarise, summaryLines, reportJson, exitCodeFor, reviewHtml, reviewJson, reviewMarkdown } from './report.js';
 import { repairReview, runReview } from './review.js';
@@ -34,7 +35,11 @@ for (let i = 2; i < process.argv.length; i++) {
   }
 }
 
+// Resolve the source root up front: .env lives there, and both the trace
+// audit and the loop read their secrets (ANTHROPIC_API_KEY, LANGFUSE_*) from
+// the environment it provides.
 const sourceRoot = resolve(args.get('source') ?? '.');
+loadDotEnv(sourceRoot);
 
 // Audit mode: no loop runs, no source needed — read a finished run's trace
 // from Langfuse and print the per-finding cost table.
@@ -154,6 +159,7 @@ if (checks.length === 0) {
     '                       (the pusher role; requires --git and a remote)\n' +
     '  --json               machine-readable final report on stdout\n' +
     '  --list-checks        print the checks that would run, then exit\n' +
+    '  --model-check        verify the model seam (ANTHROPIC_API_KEY) works, then exit\n' +
     '  --watch              keep repairing as the repo drifts (Ctrl+C to stop)\n' +
     '  --interval <secs>    with --watch: also re-check every N seconds\n' +
     '  --trace <id>         audit a finished run: read its Langfuse trace and\n' +
@@ -192,6 +198,25 @@ const config: RunConfig = {
   quarantinedOk: args.has('quarantined-ok'),
   push: args.has('push') && args.has('git'),
 };
+
+// --model-check: prove the model seam works before running anything. This
+// is the one-command answer to "did the key configure correctly" — builds
+// the same provider the loop would, runs its preflight, and reports the
+// exact reason on failure. No loop runs, nothing is written.
+if (args.has('model-check')) {
+  const provider = await createProvider(config);
+  if (!provider) {
+    console.error('Model proposer: no provider — install @anthropic-ai/sdk (npm install @anthropic-ai/sdk)');
+    process.exit(2);
+  }
+  if (provider.name === 'mock') {
+    console.error('Model proposer: mock — replayed proposals, no credentials needed');
+    process.exit(0);
+  }
+  const check = await (provider as any).preflight();
+  console.error(`Model proposer ${check?.ok ? 'OK' : 'FAILED'}: ${check?.detail ?? 'no answer'}`);
+  process.exit(check?.ok ? 0 : 1);
+}
 
 const ICON = {
   observe: '◎', diagnose: '◆', repair: '✎', verify: '⟳', settle: '■',

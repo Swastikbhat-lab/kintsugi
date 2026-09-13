@@ -41,6 +41,7 @@ _USAGE = (
     "  --branch <name>      branch to use with --git (default kintsugi/fixes)\n"
     "  --json               machine-readable final report on stdout\n"
     "  --list-checks        print the checks that would run, then exit\n"
+    "  --model-check        verify the model seam (ANTHROPIC_API_KEY) works, then exit\n"
     "  --llm-mock <path>    replay canned proposals (keyless demo/tests)\n"
     "  --watch              keep repairing as the repo drifts (Ctrl+C to stop)\n"
     "  --interval <secs>    with --watch: also re-check every N seconds\n"
@@ -64,6 +65,41 @@ _USAGE = (
 )
 
 _ICON = {"observe": "◎", "diagnose": "◆", "repair": "✎", "verify": "⟳", "settle": "■"}
+
+
+def load_dot_env(source_root):
+    """Load KEY=VALUE pairs from <source_root>/.env into os.environ.
+
+    The only secrets the loop needs are ANTHROPIC_API_KEY (the model seam)
+    and the LANGFUSE_* keys (tracing) — a tiny parser beats a dependency
+    for two variables. Existing environment variables win; `export`
+    prefixes, quotes, comments, and blank lines are handled; a broken
+    .env degrades silently to a rules-only run.
+    """
+    path = os.path.join(source_root, ".env")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].lstrip()
+                if "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if (value.startswith('"') and value.endswith('"')) or (
+                    value.startswith("'") and value.endswith("'")
+                ):
+                    value = value[1:-1]
+                elif " #" in value:
+                    value = value.split(" #", 1)[0].strip()
+                if key and key not in os.environ:
+                    os.environ[key] = value
+    except (OSError, UnicodeDecodeError):
+        pass
 
 
 def _parse_args(argv):
@@ -99,7 +135,11 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = _parse_args(argv)
 
+    # Resolve the source root up front: .env lives there, and both the trace
+    # audit and the loop read their secrets (ANTHROPIC_API_KEY, LANGFUSE_*)
+    # from the environment it provides.
     source_root = os.path.abspath(args.get("source", "."))
+    load_dot_env(source_root)
 
     # Audit mode: no loop runs, no source needed — read a finished run's
     # trace from Langfuse and print the per-finding cost table.
@@ -213,6 +253,24 @@ def main(argv=None):
         "branch": args.get("branch"),
         "quarantinedOk": "quarantined-ok" in args,
     }
+
+    # --model-check: prove the model seam works before running anything.
+    # Builds the same provider the loop would and runs its preflight,
+    # reporting the exact reason on failure. No loop runs, nothing written.
+    if args.get("model-check"):
+        from .provider import create_provider
+
+        provider = create_provider(config)
+        if provider is None:
+            print("Model proposer: no provider — install the anthropic SDK "
+                  "(pip install anthropic)", file=sys.stderr)
+            return 2
+        if provider.name == "mock":
+            print("Model proposer: mock — replayed proposals, no credentials needed", file=sys.stderr)
+            return 0
+        check = provider.preflight()
+        print(f"Model proposer {'OK' if check.get('ok') else 'FAILED'}: {check.get('detail', 'no answer')}", file=sys.stderr)
+        return 0 if check.get("ok") else 1
 
     def say(e):
         icon = _ICON.get(e["phase"], "·")
