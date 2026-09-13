@@ -6,6 +6,18 @@ SDKs call — `POST /api/public/ingestion` and
 `GET /api/public/observations` — so the **real** `langfuse` SDK posts
 real traces to it, and `kintsugi --trace` reads them back.
 
+**Prerequisite — the tracing SDK.** The tracer is deliberately inert
+without the SDK, and the Python engine ships none by default:
+
+```
+pip install 'langfuse~=2.60'   # into the venv/engine that runs kintsugi
+```
+
+(`py/pyproject.toml` pins the 2.x line: the tracer and audit speak
+`client.trace/span/generation` and `client.api.observations.get_many`,
+which 3.x/4.x removed.) The Node engine's SDKs (`langfuse`,
+`@langfuse/client`) are regular dev dependencies.
+
 ```
 # 1. Start the mock (stdlib only)
 python demo/langfuse_mock.py 8787
@@ -47,3 +59,28 @@ absolute fixture path).
 > The mock keeps its store in memory — restarting it clears all traces.
 > The fixture lives inside the repo on purpose so the demo is
 > self-contained; it is never picked up by the repo's own checks.
+
+## Real project, same pipeline
+
+The fixture is a toy; the pipeline is identical on a real repo. Point
+`--source` at real code and the same trace appears: real checks, real
+findings, rules-only patches where they apply, and the settle span
+carrying every attempt. This is the recipe used to dogfood the engine
+against its own `py/` package (ruff's default rule set flags it ~50
+ways in current versions; the F401 class is fixed mechanically, the
+rest are reported, not touched):
+
+```
+# same LANGFUSE_* env as above, then:
+python -m kintsugi --source py --checks py:lint --allow-shared --budget 2 --max 80
+```
+
+`--allow-shared` matters here: a fix that edits a module other files
+import is escalated by default (that is a decision, not a fix), and
+nearly every engine module is imported by another. The verify gate
+still re-runs the check after each patch and reverts on any
+regression.
+
+Note the engine edits real files during such a run — snapshot or
+restore the target tree if the run is a demonstration rather than an
+audit you intend to keep.

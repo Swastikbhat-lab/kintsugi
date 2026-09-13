@@ -66,3 +66,65 @@ loop rediscovers the same dead end on every run — which is the failure mode
 that makes naive auto-fixers oscillate. With it, a schedule becomes
 maintenance: the checks stay green as the codebase changes, instead of being
 repaired once and drifting.
+
+## Watch mode: the resident loop
+
+`--watch` is the same loop, kept resident. It runs a pass shortly after
+startup, then again whenever the repo drifts — and it is the only writer
+whose own output it ignores. The graph is the loop's, with the
+single invocation replaced by a change signal:
+
+```
+   drift signal (fs.watch event · poller diff)
+        │  filtered: build output, caches, .git, venvs are not drift
+        ▼
+   pending set ──► debounce: quiet for 2s? ──no──► wait for more change
+        │                    │
+        │               yes  ▼          (--interval ticks join the
+        │            run one pass —      debounce even with nothing
+        │            strictly serial     pending: drift that touches
+        │                    │           no file is still caught)
+        │          ┌─────────┴─────────────┐
+        │          repairs written     nothing actionable
+        │          │                        │
+        │          ▼                        ▼
+        │     the loop's own writes    settle to idle,
+        │     are dropped from         keep watching
+        │     pending — a repair
+        │     never re-triggers it
+        │          │
+        └──────────┴──► a human edit that landed mid-run — anywhere the
+                         pass did not write — survives ──► check again
+```
+
+## The rules the shape enforces
+
+**The signal is filtered before it is drift.** Build output, caches,
+`.git`, and venvs never reach the pending set — adding nothing means
+scheduling nothing, so a compile writing `dist/` cannot wake the loop to
+"repair" output it does not own.
+
+**A burst is one run, and a run is one at a time.** Changes accumulate in
+the pending set until the tree has been quiet for the debounce window
+(2s); a flurry of saves collapses into a single pass. A run never
+overlaps itself — the verify step needs the tree to mean one thing, so a
+second pass waits for the first to finish, then reads what actually
+changed.
+
+**The loop is the only writer it ignores.** This is the load-bearing
+rule. Every pass reports the files it wrote; the session deletes exactly
+those from the pending set afterward, so a repair never re-triggers it.
+Anything else that changed mid-run — a human's edit, anywhere the pass
+did not write — survives and schedules a fresh pass. Without the drop,
+the loop would chase its own echo forever: patch, event, patch, event.
+With it, convergence means the tree is genuinely quiet.
+
+**The interval catches drift that touches no file.** `--interval <secs>`
+adds a periodic re-check even with nothing pending, for drift that never
+hits a file: an environment change, a config the checks read from
+elsewhere, an external dependency moving under the repo. It is the same
+observe pass on a timer, not a new phase.
+
+**Startup is a pass too.** The resident loop runs once shortly after
+launch, so it repairs pre-existing defects as well as drift — watching is
+not waiting.

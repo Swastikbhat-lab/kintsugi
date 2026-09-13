@@ -76,7 +76,9 @@ verified fixes are one PR away.
 pass a couple of seconds after each one settles, so a defect that drifts
 back in is repaired on its own. The loop ignores its own writes, so a repair
 never re-triggers itself; `--interval <secs>` adds a periodic re-check for
-drift that doesn't touch files.
+drift that doesn't touch files. The watch graph — how the resident loop
+re-triggers itself and ignores its own writes — is documented in
+[skills/kintsugi/LOOP.md](skills/kintsugi/LOOP.md).
 
 The script locates or bootstraps the engine (one-time clone + install at
 `~/.kintsugi/engine`) and resolves relative paths against your repo, so it
@@ -194,7 +196,7 @@ rewrites, RV3xx dependency pins, RV4xx semantic findings) is quarantined
 with evidence, exactly like the loop quarantines. The engine's own scanner
 findings (P101, T201, F841, B105…) join the pass through the existing
 rules. The verify gate for a review repair proves the defect class is gone,
-not that behavior is unchanged.
+not that behavior is unchanged — the report's `noTests` line says so.
 
 The repair pass is the loop inside the graph — propose, apply, verify by
 re-running the fleet, and remember in the ledger:
@@ -280,6 +282,7 @@ install end-to-end without writing a byte.
 | `--config <path>` | Config file (default `<source>/kintsugi.config.json`). |
 | `--checks a,b,c` | Run only these checks, by config name. |
 | `--list-checks` | Print the checks that would run, then exit. |
+| `--model-check` | Verify the model seam (`ANTHROPIC_API_KEY`) works, then exit — the one-command "did the key configure correctly" check. |
 | `--budget <n>` | Repair attempts per finding (default 2). |
 | `--max <n>` | Iteration ceiling — a loop that cannot converge cannot run forever (default 12). |
 | `--dry` | Survey every finding and say what *would* be fixed; write nothing. |
@@ -333,6 +336,11 @@ observability exports, detailed in [Observability](#observability).
 
 - **Ship unverified repairs.** The checks are re-run after every patch; the
   patch is kept only if the finding cleared *and* nothing new appeared.
+- **Overstate a testless suite.** A repo whose checks contain no test runner
+  gets a reduced-strength gate: the report carries `noTests: true`, the
+  summary prints a warning, and the checker says "typecheck/lint-only proof,
+  not behavior proof" — "clean" is never claimed as "tests pass" when no
+  test ever ran.
 - **"Heal" a crashed check.** A non-zero exit with no findings is a broken
   harness, not a defect.
 - **Patch shared files silently.** A file two modules import is escalated
@@ -394,6 +402,43 @@ remembers — and quarantines the sixth. The evidence from a real run is in
 - **A live Langfuse dashboard** — the tracer is proven end-to-end against
   the local mock (`demo/langfuse_mock.py`) with real SDK calls, usage, and
   audit; the only remaining gap is pointing it at a real project.
+
+## Model setup
+
+The model seam (researcher, planner, tester, proposer, critics) runs only
+for findings the mechanical rules cannot reach — and only when a model is
+configured. Without one, the loop runs rules-only and every model-handled
+finding is reported, not fixed.
+
+Set the key in the environment, or drop a `.env` in the target repo (both
+engines read `<source>/.env`; the shell wins if both are set — `.env` never
+overrides an exported variable):
+
+```bash
+# either
+set -a; source .env; set +a
+# or, in <your-repo>/.env
+export ANTHROPIC_API_KEY=sk-ant-...
+```
+
+Verify the key in one command before running anything:
+
+```bash
+npm run cli -- --source <your-repo> --model-check   # TS engine
+python -m kintsugi --source <your-repo> --model-check  # Python engine
+```
+
+`--model-check` builds the same provider the loop would and runs a real
+preflight call, printing the exact reason on failure (missing key, bad
+credential, unreachable endpoint) and exiting 0 only on success. It writes
+nothing and runs no loop. Without an SDK, the TS engine prints an install
+hint (`npm install @anthropic-ai/sdk`); the Python engine needs `pip
+install anthropic`.
+
+Keyless runs use `--llm-mock <path>` to replay canned proposals — the full
+ten-role loop demonstrated without any credentials. The mock never
+exercises the model, so the reporter's "no mechanical rule" findings stay
+quarantined on a keyless run, exactly as they would with no model at all.
 
 ## Observability
 
