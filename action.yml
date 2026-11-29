@@ -1,10 +1,5 @@
-name: 'Kintsugi'
-description: >-
-  Run the Kintsugi self-healing repair loop on a codebase. In dry mode (the
-  default) it audits the repo — running its checks, ranking findings, and
-  deciding which have a mechanically correct fix — and writes a JSON report
-  plus a markdown summary without touching a single file. With dry: false it
-  applies the verified repairs and commits each one to a branch.
+name: 'Kintsugi Heal'
+description: 'Run a self-healing repair loop on your codebase: audit checks, apply verified fixes, and report what remains.'
 branding:
   icon: 'wrench'
   color: 'purple'
